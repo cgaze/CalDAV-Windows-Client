@@ -88,6 +88,9 @@ void RefreshList() {
     ListView_SetItemText(g_list, i, 1, const_cast<LPWSTR>(start.c_str()));
     ListView_SetItemText(g_list, i, 2, const_cast<LPWSTR>(end.c_str()));
     ListView_SetItemText(g_list, i, 3, const_cast<LPWSTR>(ev.location.c_str()));
+    std::wstring avisos =
+        ev.alarms.empty() ? L"—" : (std::to_wstring(ev.alarms.size()) + L" aviso(s)");
+    ListView_SetItemText(g_list, i, 4, const_cast<LPWSTR>(avisos.c_str()));
   }
 }
 
@@ -231,7 +234,82 @@ INT_PTR CALLBACK ConnectDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 struct EventDlgData {
   CalendarEvent* ev = nullptr;
   bool isNew = true;
+  std::vector<EventAlarm> alarms;  // working copy while dialog open
 };
+
+struct AlarmDlgData {
+  EventAlarm* alarm = nullptr;
+};
+
+static void RefreshAlarmList(HWND hwnd, const std::vector<EventAlarm>& alarms) {
+  HWND lb = GetDlgItem(hwnd, IDC_EV_ALARMS);
+  if (!lb) return;
+  SendMessageW(lb, LB_RESETCONTENT, 0, 0);
+  for (const auto& a : alarms) {
+    std::wstring label = FormatAlarmLabel(a);
+    SendMessageW(lb, LB_ADDSTRING, 0, (LPARAM)label.c_str());
+  }
+}
+
+INT_PTR CALLBACK AlarmDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+  AlarmDlgData* data = reinterpret_cast<AlarmDlgData*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+  switch (msg) {
+    case WM_INITDIALOG: {
+      data = reinterpret_cast<AlarmDlgData*>(lParam);
+      SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)data);
+      SetWindowTextW(hwnd, L"Notificación");
+
+      HWND unit = GetDlgItem(hwnd, IDC_AL_UNIT);
+      SendMessageW(unit, CB_ADDSTRING, 0, (LPARAM)L"minutos");
+      SendMessageW(unit, CB_ADDSTRING, 0, (LPARAM)L"horas");
+      SendMessageW(unit, CB_ADDSTRING, 0, (LPARAM)L"días");
+
+      int m = data->alarm->minutesBefore < 0 ? 0 : data->alarm->minutesBefore;
+      int amount = m;
+      int unitIdx = 0;
+      if (m > 0 && m % 1440 == 0) {
+        amount = m / 1440;
+        unitIdx = 2;
+      } else if (m > 0 && m % 60 == 0) {
+        amount = m / 60;
+        unitIdx = 1;
+      }
+      SetDlgItemInt(hwnd, IDC_AL_AMOUNT, (UINT)amount, FALSE);
+      SendMessageW(unit, CB_SETCURSEL, unitIdx, 0);
+      SetDlgItemTextW(hwnd, IDC_AL_DESC, data->alarm->description.c_str());
+      return TRUE;
+    }
+    case WM_COMMAND: {
+      const int id = LOWORD(wParam);
+      if (id == IDC_AL_CANCEL || id == IDCANCEL) {
+        EndDialog(hwnd, IDCANCEL);
+        return TRUE;
+      }
+      if (id == IDC_AL_OK || id == IDOK) {
+        BOOL ok = FALSE;
+        UINT amount = GetDlgItemInt(hwnd, IDC_AL_AMOUNT, &ok, FALSE);
+        if (!ok) {
+          MessageBoxW(hwnd, L"Indique un número válido.", L"Notificación", MB_ICONINFORMATION);
+          return TRUE;
+        }
+        int unitIdx = (int)SendDlgItemMessageW(hwnd, IDC_AL_UNIT, CB_GETCURSEL, 0, 0);
+        int minutes = (int)amount;
+        if (unitIdx == 1)
+          minutes *= 60;
+        else if (unitIdx == 2)
+          minutes *= 1440;
+        data->alarm->minutesBefore = minutes;
+        wchar_t buf[512]{};
+        GetDlgItemTextW(hwnd, IDC_AL_DESC, buf, 512);
+        data->alarm->description = buf;
+        EndDialog(hwnd, IDOK);
+        return TRUE;
+      }
+      break;
+    }
+  }
+  return FALSE;
+}
 
 INT_PTR CALLBACK EventDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
   EventDlgData* data = reinterpret_cast<EventDlgData*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -239,6 +317,7 @@ INT_PTR CALLBACK EventDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
     case WM_INITDIALOG: {
       data = reinterpret_cast<EventDlgData*>(lParam);
       SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)data);
+      data->alarms = data->ev->alarms;
       SetWindowTextW(hwnd, data->isNew ? L"Nuevo evento" : L"Editar evento");
       SetDlgItemTextW(hwnd, IDC_EV_TITLE, data->ev->title.c_str());
       SetDlgItemTextW(hwnd, IDC_EV_START, data->ev->startIso.c_str());
@@ -246,12 +325,55 @@ INT_PTR CALLBACK EventDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
       SetDlgItemTextW(hwnd, IDC_EV_LOCATION, data->ev->location.c_str());
       SetDlgItemTextW(hwnd, IDC_EV_DESC, data->ev->description.c_str());
       CheckDlgButton(hwnd, IDC_EV_ALLDAY, data->ev->allDay ? BST_CHECKED : BST_UNCHECKED);
+      SetDlgItemTextW(hwnd, IDC_EV_ALARM_ADD, L"Añadir");
+      RefreshAlarmList(hwnd, data->alarms);
       return TRUE;
     }
     case WM_COMMAND: {
       const int id = LOWORD(wParam);
       if (id == IDC_EV_CANCEL || id == IDCANCEL) {
         EndDialog(hwnd, IDCANCEL);
+        return TRUE;
+      }
+      if (id == IDC_EV_ALARM_ADD) {
+        EventAlarm alarm;
+        alarm.minutesBefore = 15;
+        AlarmDlgData ad{&alarm};
+        if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_ALARM), hwnd, AlarmDlgProc, (LPARAM)&ad) ==
+            IDOK) {
+          data->alarms.push_back(alarm);
+          RefreshAlarmList(hwnd, data->alarms);
+        }
+        return TRUE;
+      }
+      if (id == IDC_EV_ALARM_EDIT ||
+          (id == IDC_EV_ALARMS && HIWORD(wParam) == LBN_DBLCLK)) {
+        int sel = (int)SendDlgItemMessageW(hwnd, IDC_EV_ALARMS, LB_GETCURSEL, 0, 0);
+        if (sel < 0 || sel >= (int)data->alarms.size()) {
+          if (id == IDC_EV_ALARM_EDIT)
+            MessageBoxW(hwnd, L"Seleccione una notificación.", L"Notificaciones",
+                        MB_ICONINFORMATION);
+          return TRUE;
+        }
+        EventAlarm alarm = data->alarms[sel];
+        AlarmDlgData ad{&alarm};
+        if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_ALARM), hwnd, AlarmDlgProc, (LPARAM)&ad) ==
+            IDOK) {
+          data->alarms[sel] = alarm;
+          RefreshAlarmList(hwnd, data->alarms);
+          SendDlgItemMessageW(hwnd, IDC_EV_ALARMS, LB_SETCURSEL, sel, 0);
+        }
+        return TRUE;
+      }
+      if (id == IDC_EV_ALARM_DEL) {
+        int sel = (int)SendDlgItemMessageW(hwnd, IDC_EV_ALARMS, LB_GETCURSEL, 0, 0);
+        if (sel < 0 || sel >= (int)data->alarms.size()) {
+          MessageBoxW(hwnd, L"Seleccione una notificación.", L"Notificaciones",
+                      MB_ICONINFORMATION);
+          return TRUE;
+        }
+        data->alarms.erase(data->alarms.begin() + sel);
+        RefreshAlarmList(hwnd, data->alarms);
         return TRUE;
       }
       if (id == IDC_EV_OK || id == IDOK) {
@@ -267,6 +389,7 @@ INT_PTR CALLBACK EventDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         GetDlgItemTextW(hwnd, IDC_EV_DESC, buf, 2048);
         data->ev->description = buf;
         data->ev->allDay = IsDlgButtonChecked(hwnd, IDC_EV_ALLDAY) == BST_CHECKED;
+        data->ev->alarms = data->alarms;
         if (data->ev->title.empty() || data->ev->startIso.empty() || data->ev->endIso.empty()) {
           MessageBoxW(hwnd, L"Título, inicio y fin son obligatorios.", L"Evento", MB_ICONINFORMATION);
           return TRUE;
@@ -426,8 +549,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       col.cx = 140;
       ListView_InsertColumn(g_list, 2, &col);
       col.pszText = (LPWSTR)L"Lugar";
-      col.cx = 160;
+      col.cx = 140;
       ListView_InsertColumn(g_list, 3, &col);
+      col.pszText = (LPWSTR)L"Avisos";
+      col.cx = 100;
+      ListView_InsertColumn(g_list, 4, &col);
 
       g_status = CreateWindowW(L"STATIC", L"No conectado. Pulse Conectar… o use modo demo.",
                                WS_CHILD | WS_VISIBLE | SS_LEFT, 0, 0, 0, 0, hwnd,

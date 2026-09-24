@@ -22,23 +22,44 @@ BEGIN
     LTEXT           "Ejemplo: https://caldav.ejemplo.com/calendars/usuario/", -1, 12, 94, 290, 10
 END
 
-IDD_EVENT DIALOG 0, 0, 340, 210
+IDD_EVENT DIALOG 0, 0, 360, 320
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Evento"
 FONT 9, "MS Shell Dlg"
 BEGIN
     LTEXT           "Titulo:", -1, 12, 12, 70, 10
-    EDITTEXT        IDC_EV_TITLE, 90, 10, 236, 14, ES_AUTOHSCROLL
+    EDITTEXT        IDC_EV_TITLE, 90, 10, 256, 14, ES_AUTOHSCROLL
     LTEXT           "Inicio:", -1, 12, 34, 70, 10
-    EDITTEXT        IDC_EV_START, 90, 32, 236, 14, ES_AUTOHSCROLL
+    EDITTEXT        IDC_EV_START, 90, 32, 256, 14, ES_AUTOHSCROLL
     LTEXT           "Fin:", -1, 12, 56, 70, 10
-    EDITTEXT        IDC_EV_END, 90, 54, 236, 14, ES_AUTOHSCROLL
+    EDITTEXT        IDC_EV_END, 90, 54, 256, 14, ES_AUTOHSCROLL
     LTEXT           "Lugar:", -1, 12, 78, 70, 10
-    EDITTEXT        IDC_EV_LOCATION, 90, 76, 236, 14, ES_AUTOHSCROLL
+    EDITTEXT        IDC_EV_LOCATION, 90, 76, 256, 14, ES_AUTOHSCROLL
     LTEXT           "Descripcion:", -1, 12, 100, 70, 10
-    EDITTEXT        IDC_EV_DESC, 90, 98, 236, 50, ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL
-    CONTROL         "Todo el dia", IDC_EV_ALLDAY, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 90, 154, 100, 12
-    LTEXT           "Formato: AAAA-MM-DDTHH:MM", -1, 12, 172, 310, 10
-    DEFPUSHBUTTON   "Guardar", IDC_EV_OK, 190, 188, 60, 16
-    PUSHBUTTON      "Cancelar", IDC_EV_CANCEL, 258, 188, 60, 16
+    EDITTEXT        IDC_EV_DESC, 90, 98, 256, 40, ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL
+    CONTROL         "Todo el dia", IDC_EV_ALLDAY, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 90, 144, 100, 12
+    LTEXT           "Notificaciones:", -1, 12, 164, 90, 10
+    LISTBOX         IDC_EV_ALARMS, 12, 176, 250, 70, LBS_NOTIFY | WS_VSCROLL | WS_BORDER | WS_TABSTOP
+    PUSHBUTTON      "Anadir", IDC_EV_ALARM_ADD, 270, 176, 76, 16
+    PUSHBUTTON      "Editar", IDC_EV_ALARM_EDIT, 270, 196, 76, 16
+    PUSHBUTTON      "Eliminar", IDC_EV_ALARM_DEL, 270, 216, 76, 16
+    LTEXT           "Formato fechas: AAAA-MM-DDTHH:MM", -1, 12, 254, 330, 10
+    DEFPUSHBUTTON   "Guardar", IDC_EV_OK, 210, 290, 60, 16
+    PUSHBUTTON      "Cancelar", IDC_EV_CANCEL, 278, 290, 60, 16
+END
+
+IDD_ALARM DIALOG 0, 0, 280, 120
+STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Notificacion"
+FONT 9, "MS Shell Dlg"
+BEGIN
+    LTEXT           "Avisar:", -1, 12, 14, 50, 10
+    EDITTEXT        IDC_AL_AMOUNT, 70, 12, 50, 14, ES_NUMBER | ES_AUTOHSCROLL
+    COMBOBOX        IDC_AL_UNIT, 128, 12, 80, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "antes del inicio", -1, 214, 14, 60, 10
+    LTEXT           "Texto (opcional):", -1, 12, 40, 100, 10
+    EDITTEXT        IDC_AL_DESC, 12, 54, 256, 14, ES_AUTOHSCROLL
+    LTEXT           "Se guarda como aviso DISPLAY (VALARM) en el evento.", -1, 12, 76, 256, 10
+    DEFPUSHBUTTON   "Aceptar", IDC_AL_OK, 130, 96, 60, 16
+    PUSHBUTTON      "Cancelar", IDC_AL_CANCEL, 198, 96, 60, 16
 END

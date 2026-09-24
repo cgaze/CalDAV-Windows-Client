@@ -41,6 +41,7 @@ Los artefactos compilados de esta rama están en `dist/`:
 1. Pulse **Conectar…**
 2. Indique URL CalDAV, usuario y contraseña **o** active **Modo demo (sin servidor)**
 3. Gestione eventos con **Nuevo evento**, **Editar** y **Eliminar** (doble clic también edita)
+4. En el diálogo del evento: **Notificaciones** → Añadir / Editar / Eliminar avisos (VALARM: minutos, horas o días antes del inicio)
 
 La URL y el usuario se guardan en `%APPDATA%\ClienteCalDAV\settings.ini` (la contraseña no se guarda en texto claro).
 

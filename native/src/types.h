@@ -4,6 +4,12 @@
 #include <vector>
 #include <optional>
 
+struct EventAlarm {
+  // Minutes before DTSTART (positive = before). Stored/synced as TRIGGER:-PTxxM / -PTnH / -PnD.
+  int minutesBefore = 15;
+  std::wstring description;  // optional DISPLAY description
+};
+
 struct CalendarEvent {
   std::wstring uid;
   std::wstring title;
@@ -14,6 +20,7 @@ struct CalendarEvent {
   bool allDay = false;
   std::wstring href;
   std::wstring etag;
+  std::vector<EventAlarm> alarms;
 };
 
 struct ConnectionConfig {

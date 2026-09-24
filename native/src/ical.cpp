@@ -105,6 +105,106 @@ static std::wstring UnescapeText(const std::wstring& v) {
   return out;
 }
 
+std::wstring FormatAlarmLabel(const EventAlarm& alarm) {
+  wchar_t buf[128]{};
+  const int m = alarm.minutesBefore < 0 ? 0 : alarm.minutesBefore;
+  if (m == 0) {
+    swprintf(buf, 128, L"Al inicio del evento");
+  } else if (m % 1440 == 0) {
+    int d = m / 1440;
+    swprintf(buf, 128, d == 1 ? L"1 día antes" : L"%d días antes", d);
+  } else if (m % 60 == 0) {
+    int h = m / 60;
+    swprintf(buf, 128, h == 1 ? L"1 hora antes" : L"%d horas antes", h);
+  } else {
+    swprintf(buf, 128, m == 1 ? L"1 min antes" : L"%d min antes", m);
+  }
+  std::wstring label = buf;
+  if (!alarm.description.empty()) label += L" — " + alarm.description;
+  return label;
+}
+
+std::wstring AlarmToTrigger(const EventAlarm& alarm) {
+  int m = alarm.minutesBefore < 0 ? 0 : alarm.minutesBefore;
+  wchar_t buf[64]{};
+  if (m == 0) {
+    return L"PT0S";
+  }
+  if (m % 1440 == 0) {
+    swprintf(buf, 64, L"-P%dD", m / 1440);
+  } else if (m % 60 == 0) {
+    swprintf(buf, 64, L"-PT%dH", m / 60);
+  } else if (m > 60) {
+    swprintf(buf, 64, L"-PT%dH%dM", m / 60, m % 60);
+  } else {
+    swprintf(buf, 64, L"-PT%dM", m);
+  }
+  return buf;
+}
+
+bool TriggerToMinutes(const std::string& triggerIn, int& minutesBefore) {
+  std::string t = triggerIn;
+  while (!t.empty() && isspace(static_cast<unsigned char>(t.front()))) t.erase(t.begin());
+  while (!t.empty() && isspace(static_cast<unsigned char>(t.back()))) t.pop_back();
+  for (auto& c : t) c = static_cast<char>(toupper(static_cast<unsigned char>(c)));
+
+  // Absolute DATE-TIME triggers not converted here
+  if (t.find('T') != std::string::npos && t.find('P') == std::string::npos) return false;
+
+  bool negative = false;
+  size_t i = 0;
+  if (!t.empty() && t[0] == '-') {
+    negative = true;
+    ++i;
+  } else if (!t.empty() && t[0] == '+') {
+    ++i;
+  }
+  if (i >= t.size() || t[i] != 'P') return false;
+  ++i;
+
+  int days = 0, hours = 0, minutes = 0, seconds = 0;
+  bool inTime = false;
+  while (i < t.size()) {
+    if (t[i] == 'T') {
+      inTime = true;
+      ++i;
+      continue;
+    }
+    if (!isdigit(static_cast<unsigned char>(t[i]))) return false;
+    int val = 0;
+    while (i < t.size() && isdigit(static_cast<unsigned char>(t[i]))) {
+      val = val * 10 + (t[i] - '0');
+      ++i;
+    }
+    if (i >= t.size()) return false;
+    char unit = t[i++];
+    if (unit == 'D')
+      days = val;
+    else if (unit == 'H')
+      hours = val;
+    else if (unit == 'M') {
+      if (inTime)
+        minutes = val;
+      else
+        days += val * 30;  // rare: period months — approximate
+    } else if (unit == 'S')
+      seconds = val;
+    else if (unit == 'W')
+      days += val * 7;
+    else
+      return false;
+  }
+
+  int total = days * 1440 + hours * 60 + minutes + (seconds + 59) / 60;
+  // iCal relative TRIGGER before start is typically negative
+  minutesBefore = negative ? total : (total == 0 ? 0 : -total);
+  if (minutesBefore < 0) {
+    // After start — store as 0 with note? Keep absolute value as before for display simplicity
+    minutesBefore = 0;
+  }
+  return true;
+}
+
 std::wstring BuildIcal(const CalendarEvent& ev) {
   SYSTEMTIME now{};
   GetSystemTime(&now);
@@ -132,6 +232,17 @@ std::wstring BuildIcal(const CalendarEvent& ev) {
     ss << L"DESCRIPTION:" << EscapeText(ev.description) << L"\r\n";
   if (!ev.location.empty())
     ss << L"LOCATION:" << EscapeText(ev.location) << L"\r\n";
+
+  for (const auto& alarm : ev.alarms) {
+    std::wstring desc = alarm.description.empty() ? ev.title : alarm.description;
+    if (desc.empty()) desc = L"Aviso";
+    ss << L"BEGIN:VALARM\r\n"
+       << L"ACTION:DISPLAY\r\n"
+       << L"DESCRIPTION:" << EscapeText(desc) << L"\r\n"
+       << L"TRIGGER:" << AlarmToTrigger(alarm) << L"\r\n"
+       << L"END:VALARM\r\n";
+  }
+
   ss << L"END:VEVENT\r\n"
      << L"END:VCALENDAR\r\n";
   return ss.str();
@@ -207,6 +318,27 @@ std::vector<CalendarEvent> ParseIcalEvents(const std::string& icsUtf8) {
     unfolded.push_back(text[i] == '\r' ? '\n' : text[i]);
   }
 
+  auto parseLine = [](const std::string& line, std::string& name, std::string& params,
+                      std::string& value) {
+    name.clear();
+    params.clear();
+    value.clear();
+    size_t colon = line.find(':');
+    if (colon == std::string::npos) return false;
+    std::string left = line.substr(0, colon);
+    value = line.substr(colon + 1);
+    size_t semi = left.find(';');
+    if (semi != std::string::npos) {
+      name = left.substr(0, semi);
+      params = left.substr(semi + 1);
+      for (auto& c : params) c = (char)toupper((unsigned char)c);
+    } else {
+      name = left;
+    }
+    for (auto& c : name) c = (char)toupper((unsigned char)c);
+    return true;
+  };
+
   std::vector<CalendarEvent> events;
   size_t pos = 0;
   while (true) {
@@ -219,26 +351,49 @@ std::vector<CalendarEvent> ParseIcalEvents(const std::string& icsUtf8) {
     bool allDay = false;
     std::string line;
     std::stringstream ss(block);
-    while (std::getline(ss, line)) {
-      if (line.empty() || line == "BEGIN:VEVENT") continue;
-      size_t colon = line.find(':');
-      if (colon == std::string::npos) continue;
-      std::string left = line.substr(0, colon);
-      std::string value = line.substr(colon + 1);
-      std::string name = left;
-      std::string params;
-      size_t semi = left.find(';');
-      if (semi != std::string::npos) {
-        name = left.substr(0, semi);
-        params = left.substr(semi + 1);
-        for (auto& c : params) c = (char)toupper((unsigned char)c);
-      }
-      for (auto& c : name) c = (char)toupper((unsigned char)c);
+    bool inAlarm = false;
+    EventAlarm curAlarm{};
+    bool alarmHasTrigger = false;
 
-      if (name == "UID") ev.uid = Utf8ToWide(value);
-      else if (name == "SUMMARY") ev.title = UnescapeText(Utf8ToWide(value));
-      else if (name == "DESCRIPTION") ev.description = UnescapeText(Utf8ToWide(value));
-      else if (name == "LOCATION") ev.location = UnescapeText(Utf8ToWide(value));
+    while (std::getline(ss, line)) {
+      if (line.empty()) continue;
+      std::string name, params, value;
+      if (!parseLine(line, name, params, value)) continue;
+
+      if (name == "BEGIN" && value == "VALARM") {
+        inAlarm = true;
+        curAlarm = EventAlarm{};
+        alarmHasTrigger = false;
+        continue;
+      }
+      if (name == "END" && value == "VALARM") {
+        if (inAlarm && alarmHasTrigger) ev.alarms.push_back(curAlarm);
+        inAlarm = false;
+        continue;
+      }
+      if (name == "BEGIN" || name == "END") continue;
+
+      if (inAlarm) {
+        if (name == "TRIGGER") {
+          int mins = 15;
+          if (TriggerToMinutes(value, mins)) {
+            curAlarm.minutesBefore = mins;
+            alarmHasTrigger = true;
+          }
+        } else if (name == "DESCRIPTION") {
+          curAlarm.description = UnescapeText(Utf8ToWide(value));
+        }
+        continue;
+      }
+
+      if (name == "UID")
+        ev.uid = Utf8ToWide(value);
+      else if (name == "SUMMARY")
+        ev.title = UnescapeText(Utf8ToWide(value));
+      else if (name == "DESCRIPTION")
+        ev.description = UnescapeText(Utf8ToWide(value));
+      else if (name == "LOCATION")
+        ev.location = UnescapeText(Utf8ToWide(value));
       else if (name == "DTSTART") {
         if (params.find("VALUE=DATE") != std::string::npos || value.size() == 8) allDay = true;
         ev.startIso = ParseIcalDate(value, params);

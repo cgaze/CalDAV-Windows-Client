@@ -11,3 +11,10 @@ std::wstring Utf8ToWide(const std::string& s);
 std::string WideToUtf8(const std::wstring& s);
 std::wstring NewUid();
 std::wstring FormatDisplayDate(const std::wstring& iso, bool allDay);
+
+/** Human-readable label, e.g. "15 min antes", "1 hora antes". */
+std::wstring FormatAlarmLabel(const EventAlarm& alarm);
+/** iCal TRIGGER value relative to start, e.g. -PT15M */
+std::wstring AlarmToTrigger(const EventAlarm& alarm);
+/** Parse TRIGGER (relative) into minutes before start; returns false if unsupported. */
+bool TriggerToMinutes(const std::string& trigger, int& minutesBefore);

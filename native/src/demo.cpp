@@ -35,6 +35,8 @@ DemoStore::DemoStore() {
   a.startIso = DaysFromNow(1, 10, 0);
   a.endIso = DaysFromNow(1, 11, 0);
   a.href = L"demo://demo-1.ics";
+  a.alarms.push_back(EventAlarm{15, L"Reunión en 15 minutos"});
+  a.alarms.push_back(EventAlarm{60, L""});
 
   CalendarEvent b;
   b.uid = L"demo-2@cliente-caldav";
@@ -44,6 +46,7 @@ DemoStore::DemoStore() {
   b.startIso = DaysFromNow(3, 9, 0);
   b.endIso = DaysFromNow(3, 9, 30);
   b.href = L"demo://demo-2.ics";
+  b.alarms.push_back(EventAlarm{1440, L"Mañana vence el informe"});
 
   CalendarEvent c;
   c.uid = L"demo-3@cliente-caldav";
