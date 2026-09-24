@@ -1,0 +1,2 @@
+b1009aa5aa129a631033f528db1b5ff3fb0848de54562558043390f900337aa7  /workspace/dist/Cliente-CalDAV-Nativo-Portable.exe
+26631c287f161f07c365e4f485a4e762011ce74850710d613c9dd882bece09ab  /workspace/dist/Cliente-CalDAV-Nativo-Setup.exe

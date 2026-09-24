@@ -1,0 +1,105 @@
+# Cliente CalDAV (nativo Windows)
+
+Cliente de calendario **CalDAV nativo para Windows**, escrito en **C++ con API Win32** (controles nativos: ListView, diálogos, botones). Sin Electron, sin Chromium, sin HTML/CSS/JS.
+
+Interfaz en español. Incluye **modo demo** (sin servidor) para probar la UI offline.
+
+## Características
+
+- Conexión a servidor CalDAV (URL, usuario, contraseña)
+- Listar / crear / editar / eliminar eventos
+- Protocolo CalDAV vía **WinHTTP** (PROPFIND, REPORT, PUT, DELETE) + iCalendar propio
+- Aspecto nativo de Windows (Common Controls v6 / Segoe UI / MS Shell Dlg)
+- Instalador **NSIS** o ejecutable **portable** (~2,5 MB)
+
+## Requisitos para ejecutar
+
+- Windows 10 / 11 x64 (también Windows 7+ con Common Controls)
+
+## Instalación (Windows)
+
+### Opción A — Instalador NSIS
+
+1. Ejecute `Cliente-CalDAV-Nativo-Setup.exe`
+2. Siga el asistente (acceso directo en escritorio y menú Inicio)
+3. Abra **Cliente CalDAV**
+
+### Opción B — Portable
+
+1. Copie `Cliente-CalDAV-Nativo-Portable.exe` (o `ClienteCalDAV.exe`) donde quiera
+2. Doble clic — no requiere instalación
+
+Los artefactos compilados de esta rama están en `dist/`:
+
+| Archivo | Descripción |
+|---------|-------------|
+| `Cliente-CalDAV-Nativo-Setup.exe` | Instalador NSIS |
+| `Cliente-CalDAV-Nativo-Portable.exe` | EXE portable |
+
+## Uso
+
+1. Pulse **Conectar…**
+2. Indique URL CalDAV, usuario y contraseña **o** active **Modo demo (sin servidor)**
+3. Gestione eventos con **Nuevo evento**, **Editar** y **Eliminar** (doble clic también edita)
+
+La URL y el usuario se guardan en `%APPDATA%\ClienteCalDAV\settings.ini` (la contraseña no se guarda en texto claro).
+
+## Compilar en Windows (MSVC)
+
+```bat
+cmake -S native -B native\build -G "Visual Studio 17 2022" -A x64
+cmake --build native\build --config Release
+```
+
+Salida: `native\build\Release\ClienteCalDAV.exe`
+
+## Compilar en Windows (MinGW / MSYS2)
+
+```bash
+pacman -S mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils
+cd native
+make
+# → build-mingw/ClienteCalDAV.exe
+```
+
+## Cross-compilar desde Linux
+
+```bash
+sudo apt-get install -y mingw-w64 nsis
+cd native
+make
+# → build-mingw/ClienteCalDAV.exe
+
+# Instalador NSIS
+mkdir -p ../dist
+cp build-mingw/ClienteCalDAV.exe ../dist/Cliente-CalDAV-Nativo-Portable.exe
+makensis -DOUTFILE=../dist/Cliente-CalDAV-Nativo-Setup.exe \
+         -DSOURCE_EXE=build-mingw/ClienteCalDAV.exe \
+         installer/cliente-caldav.nsi
+```
+
+## Stack
+
+| Capa | Tecnología |
+|------|------------|
+| UI | Win32 API + Common Controls (ListView, diálogos) |
+| HTTP / CalDAV | WinHTTP (nativo Windows) |
+| iCalendar | Parser/generador propio (C++) |
+| Build | MinGW-w64 o MSVC + CMake/Make |
+| Instalador | NSIS |
+
+## Estructura
+
+```
+native/
+  src/           # main.cpp, caldav.cpp, ical.cpp, demo.cpp, recursos .rc/.manifest
+  installer/     # script NSIS
+  Makefile       # cross-build MinGW
+  CMakeLists.txt # build MSVC/MinGW
+dist/            # EXE portable + Setup (generado)
+archive/         # Nota sobre el cliente Electron anterior (superseded)
+```
+
+## Nota sobre Electron
+
+La rama / PR anterior basada en Electron + Vite fue **rechazada** a favor de esta UI nativa. Ver `archive/ELECTRON-SUPERSEDED.md`.

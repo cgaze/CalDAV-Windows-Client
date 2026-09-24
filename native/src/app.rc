@@ -1,0 +1,44 @@
+#include <windows.h>
+#include "resource.h"
+
+IDI_APP ICON "app.ico"
+
+1 24 "app.manifest"
+
+IDD_CONNECT DIALOG 0, 0, 320, 150
+STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Conexion CalDAV"
+FONT 9, "MS Shell Dlg"
+BEGIN
+    LTEXT           "URL del servidor:", -1, 12, 12, 90, 10
+    EDITTEXT        IDC_URL, 110, 10, 196, 14, ES_AUTOHSCROLL
+    LTEXT           "Usuario:", -1, 12, 32, 90, 10
+    EDITTEXT        IDC_USER, 110, 30, 196, 14, ES_AUTOHSCROLL
+    LTEXT           "Contrasena:", -1, 12, 52, 90, 10
+    EDITTEXT        IDC_PASS, 110, 50, 196, 14, ES_PASSWORD | ES_AUTOHSCROLL
+    CONTROL         "Modo demo (sin servidor)", IDC_DEMO, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 110, 72, 160, 12
+    DEFPUSHBUTTON   "Conectar", IDC_CONNECT_OK, 170, 120, 60, 16
+    PUSHBUTTON      "Cancelar", IDC_CONNECT_CANCEL, 238, 120, 60, 16
+    LTEXT           "Ejemplo: https://caldav.ejemplo.com/calendars/usuario/", -1, 12, 94, 290, 10
+END
+
+IDD_EVENT DIALOG 0, 0, 340, 210
+STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Evento"
+FONT 9, "MS Shell Dlg"
+BEGIN
+    LTEXT           "Titulo:", -1, 12, 12, 70, 10
+    EDITTEXT        IDC_EV_TITLE, 90, 10, 236, 14, ES_AUTOHSCROLL
+    LTEXT           "Inicio:", -1, 12, 34, 70, 10
+    EDITTEXT        IDC_EV_START, 90, 32, 236, 14, ES_AUTOHSCROLL
+    LTEXT           "Fin:", -1, 12, 56, 70, 10
+    EDITTEXT        IDC_EV_END, 90, 54, 236, 14, ES_AUTOHSCROLL
+    LTEXT           "Lugar:", -1, 12, 78, 70, 10
+    EDITTEXT        IDC_EV_LOCATION, 90, 76, 236, 14, ES_AUTOHSCROLL
+    LTEXT           "Descripcion:", -1, 12, 100, 70, 10
+    EDITTEXT        IDC_EV_DESC, 90, 98, 236, 50, ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL
+    CONTROL         "Todo el dia", IDC_EV_ALLDAY, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 90, 154, 100, 12
+    LTEXT           "Formato: AAAA-MM-DDTHH:MM", -1, 12, 172, 310, 10
+    DEFPUSHBUTTON   "Guardar", IDC_EV_OK, 190, 188, 60, 16
+    PUSHBUTTON      "Cancelar", IDC_EV_CANCEL, 258, 188, 60, 16
+END

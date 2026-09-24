@@ -1,0 +1,24 @@
+# Build intermediates
+native/build*/
+native/build-mingw/
+*.o
+*.res
+*.obj
+*.pdb
+*.ilk
+
+# IDE / OS
+.vs/
+.vscode/
+*.user
+*.suo
+Thumbs.db
+.DS_Store
+
+# Wine
+wine-prefix/
+
+# Node leftovers (archived Electron path)
+node_modules/
+release/
+out/

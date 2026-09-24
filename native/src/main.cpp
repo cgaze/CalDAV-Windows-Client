@@ -1,0 +1,511 @@
+#ifndef UNICODE
+#define UNICODE
+#endif
+#ifndef _UNICODE
+#define _UNICODE
+#endif
+
+#include "resource.h"
+#include "types.h"
+#include "ical.h"
+#include "caldav.h"
+#include "demo.h"
+
+#include <windows.h>
+#include <commctrl.h>
+#include <shlobj.h>
+#include <string>
+#include <vector>
+#include <memory>
+#include <stdexcept>
+
+#pragma comment(lib, "comctl32.lib")
+#pragma comment(lib, "winhttp.lib")
+#pragma comment(lib, "shell32.lib")
+
+namespace {
+
+HINSTANCE g_inst = nullptr;
+HWND g_main = nullptr;
+HWND g_list = nullptr;
+HWND g_status = nullptr;
+
+ConnectionConfig g_cfg;
+std::unique_ptr<DemoStore> g_demo;
+CalDavClient g_client;
+std::vector<CalendarEvent> g_events;
+bool g_connected = false;
+
+std::wstring SettingsPath() {
+  wchar_t path[MAX_PATH]{};
+  if (FAILED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, path))) {
+    GetTempPathW(MAX_PATH, path);
+  }
+  std::wstring dir = std::wstring(path) + L"\\ClienteCalDAV";
+  CreateDirectoryW(dir.c_str(), nullptr);
+  return dir + L"\\settings.ini";
+}
+
+void SaveSettings() {
+  const std::wstring path = SettingsPath();
+  WritePrivateProfileStringW(L"conexion", L"url", g_cfg.serverUrl.c_str(), path.c_str());
+  WritePrivateProfileStringW(L"conexion", L"usuario", g_cfg.username.c_str(), path.c_str());
+  WritePrivateProfileStringW(L"conexion", L"demo", g_cfg.demoMode ? L"1" : L"0", path.c_str());
+  // Password intentionally not persisted in plain text for safety.
+}
+
+void LoadSettings() {
+  const std::wstring path = SettingsPath();
+  wchar_t buf[1024]{};
+  GetPrivateProfileStringW(L"conexion", L"url", L"https://", buf, 1024, path.c_str());
+  g_cfg.serverUrl = buf;
+  GetPrivateProfileStringW(L"conexion", L"usuario", L"", buf, 1024, path.c_str());
+  g_cfg.username = buf;
+  GetPrivateProfileStringW(L"conexion", L"demo", L"1", buf, 1024, path.c_str());
+  g_cfg.demoMode = (buf[0] == L'1');
+}
+
+void SetStatus(const std::wstring& text) {
+  if (g_status) SetWindowTextW(g_status, text.c_str());
+}
+
+void RefreshList() {
+  ListView_DeleteAllItems(g_list);
+  for (int i = 0; i < (int)g_events.size(); ++i) {
+    const auto& ev = g_events[i];
+    LVITEMW item{};
+    item.mask = LVIF_TEXT | LVIF_PARAM;
+    item.iItem = i;
+    item.pszText = const_cast<LPWSTR>(ev.title.c_str());
+    item.lParam = i;
+    ListView_InsertItem(g_list, &item);
+
+    std::wstring start = FormatDisplayDate(ev.startIso, ev.allDay);
+    std::wstring end = FormatDisplayDate(ev.endIso, ev.allDay);
+    ListView_SetItemText(g_list, i, 1, const_cast<LPWSTR>(start.c_str()));
+    ListView_SetItemText(g_list, i, 2, const_cast<LPWSTR>(end.c_str()));
+    ListView_SetItemText(g_list, i, 3, const_cast<LPWSTR>(ev.location.c_str()));
+  }
+}
+
+std::wstring RangeStart() {
+  SYSTEMTIME st{};
+  GetSystemTime(&st);
+  // -30 days roughly via FILETIME
+  FILETIME ft{};
+  SystemTimeToFileTime(&st, &ft);
+  ULARGE_INTEGER u{};
+  u.LowPart = ft.dwLowDateTime;
+  u.HighPart = ft.dwHighDateTime;
+  u.QuadPart -= 30ULL * 86400ULL * 10000000ULL;
+  ft.dwLowDateTime = u.LowPart;
+  ft.dwHighDateTime = u.HighPart;
+  FileTimeToSystemTime(&ft, &st);
+  wchar_t buf[40];
+  swprintf(buf, 40, L"%04d-%02d-%02dT00:00:00Z", st.wYear, st.wMonth, st.wDay);
+  return buf;
+}
+
+std::wstring RangeEnd() {
+  SYSTEMTIME st{};
+  GetSystemTime(&st);
+  FILETIME ft{};
+  SystemTimeToFileTime(&st, &ft);
+  ULARGE_INTEGER u{};
+  u.LowPart = ft.dwLowDateTime;
+  u.HighPart = ft.dwHighDateTime;
+  u.QuadPart += 90ULL * 86400ULL * 10000000ULL;
+  ft.dwLowDateTime = u.LowPart;
+  ft.dwHighDateTime = u.HighPart;
+  FileTimeToSystemTime(&ft, &st);
+  wchar_t buf[40];
+  swprintf(buf, 40, L"%04d-%02d-%02dT23:59:59Z", st.wYear, st.wMonth, st.wDay);
+  return buf;
+}
+
+void LoadEvents() {
+  try {
+    if (g_cfg.demoMode) {
+      if (!g_demo) g_demo = std::make_unique<DemoStore>();
+      g_events = g_demo->List();
+      SetStatus(L"Modo demo — " + std::to_wstring(g_events.size()) + L" eventos (sin servidor).");
+    } else {
+      g_events = g_client.ListEvents(g_cfg, RangeStart(), RangeEnd());
+      if (!g_client.LastError().empty() && g_events.empty()) {
+        MessageBoxW(g_main, g_client.LastError().c_str(), L"CalDAV", MB_ICONWARNING);
+        SetStatus(g_client.LastError());
+      } else {
+        SetStatus(L"Conectado — " + std::to_wstring(g_events.size()) + L" eventos.");
+      }
+    }
+    RefreshList();
+  } catch (const std::exception& ex) {
+    MessageBoxA(g_main, ex.what(), "Error", MB_ICONERROR);
+  }
+}
+
+int SelectedIndex() {
+  int i = ListView_GetNextItem(g_list, -1, LVNI_SELECTED);
+  if (i < 0 || i >= (int)g_events.size()) return -1;
+  return i;
+}
+
+INT_PTR CALLBACK ConnectDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+  switch (msg) {
+    case WM_INITDIALOG: {
+      SetDlgItemTextW(hwnd, IDC_URL, g_cfg.serverUrl.c_str());
+      SetDlgItemTextW(hwnd, IDC_USER, g_cfg.username.c_str());
+      SetDlgItemTextW(hwnd, IDC_PASS, g_cfg.password.c_str());
+      CheckDlgButton(hwnd, IDC_DEMO, g_cfg.demoMode ? BST_CHECKED : BST_UNCHECKED);
+      // Accented labels (RC file is ASCII for MinGW windres)
+      SetWindowTextW(hwnd, L"Conexión CalDAV");
+      return TRUE;
+    }
+    case WM_COMMAND: {
+      const int id = LOWORD(wParam);
+      if (id == IDC_CONNECT_CANCEL || id == IDCANCEL) {
+        EndDialog(hwnd, IDCANCEL);
+        return TRUE;
+      }
+      if (id == IDC_CONNECT_OK || id == IDOK) {
+        wchar_t buf[1024]{};
+        GetDlgItemTextW(hwnd, IDC_URL, buf, 1024);
+        g_cfg.serverUrl = buf;
+        GetDlgItemTextW(hwnd, IDC_USER, buf, 1024);
+        g_cfg.username = buf;
+        GetDlgItemTextW(hwnd, IDC_PASS, buf, 1024);
+        g_cfg.password = buf;
+        g_cfg.demoMode = IsDlgButtonChecked(hwnd, IDC_DEMO) == BST_CHECKED;
+
+        if (g_cfg.demoMode) {
+          g_demo = std::make_unique<DemoStore>();
+          g_cfg.calendarUrl = L"demo://";
+          g_connected = true;
+          SaveSettings();
+          EndDialog(hwnd, IDOK);
+          return TRUE;
+        }
+
+        if (g_cfg.serverUrl.empty() || g_cfg.username.empty()) {
+          MessageBoxW(hwnd, L"Indique URL y usuario, o active modo demo.", L"Conexión",
+                      MB_ICONINFORMATION);
+          return TRUE;
+        }
+
+        SetCursor(LoadCursor(nullptr, IDC_WAIT));
+        auto result = g_client.Connect(g_cfg);
+        SetCursor(LoadCursor(nullptr, IDC_ARROW));
+        if (!result.ok) {
+          MessageBoxW(hwnd, result.error.c_str(), L"Conexión fallida", MB_ICONERROR);
+          return TRUE;
+        }
+        g_cfg.calendarUrl = result.calendarUrl;
+        g_connected = true;
+        SaveSettings();
+        std::wstring msg = L"Conectado a: " + result.calendarDisplayName + L"\n" + result.calendarUrl;
+        MessageBoxW(hwnd, msg.c_str(), L"Conexión", MB_ICONINFORMATION);
+        EndDialog(hwnd, IDOK);
+        return TRUE;
+      }
+      break;
+    }
+  }
+  return FALSE;
+}
+
+struct EventDlgData {
+  CalendarEvent* ev = nullptr;
+  bool isNew = true;
+};
+
+INT_PTR CALLBACK EventDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+  EventDlgData* data = reinterpret_cast<EventDlgData*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+  switch (msg) {
+    case WM_INITDIALOG: {
+      data = reinterpret_cast<EventDlgData*>(lParam);
+      SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)data);
+      SetWindowTextW(hwnd, data->isNew ? L"Nuevo evento" : L"Editar evento");
+      SetDlgItemTextW(hwnd, IDC_EV_TITLE, data->ev->title.c_str());
+      SetDlgItemTextW(hwnd, IDC_EV_START, data->ev->startIso.c_str());
+      SetDlgItemTextW(hwnd, IDC_EV_END, data->ev->endIso.c_str());
+      SetDlgItemTextW(hwnd, IDC_EV_LOCATION, data->ev->location.c_str());
+      SetDlgItemTextW(hwnd, IDC_EV_DESC, data->ev->description.c_str());
+      CheckDlgButton(hwnd, IDC_EV_ALLDAY, data->ev->allDay ? BST_CHECKED : BST_UNCHECKED);
+      return TRUE;
+    }
+    case WM_COMMAND: {
+      const int id = LOWORD(wParam);
+      if (id == IDC_EV_CANCEL || id == IDCANCEL) {
+        EndDialog(hwnd, IDCANCEL);
+        return TRUE;
+      }
+      if (id == IDC_EV_OK || id == IDOK) {
+        wchar_t buf[2048]{};
+        GetDlgItemTextW(hwnd, IDC_EV_TITLE, buf, 2048);
+        data->ev->title = buf;
+        GetDlgItemTextW(hwnd, IDC_EV_START, buf, 2048);
+        data->ev->startIso = buf;
+        GetDlgItemTextW(hwnd, IDC_EV_END, buf, 2048);
+        data->ev->endIso = buf;
+        GetDlgItemTextW(hwnd, IDC_EV_LOCATION, buf, 2048);
+        data->ev->location = buf;
+        GetDlgItemTextW(hwnd, IDC_EV_DESC, buf, 2048);
+        data->ev->description = buf;
+        data->ev->allDay = IsDlgButtonChecked(hwnd, IDC_EV_ALLDAY) == BST_CHECKED;
+        if (data->ev->title.empty() || data->ev->startIso.empty() || data->ev->endIso.empty()) {
+          MessageBoxW(hwnd, L"Título, inicio y fin son obligatorios.", L"Evento", MB_ICONINFORMATION);
+          return TRUE;
+        }
+        EndDialog(hwnd, IDOK);
+        return TRUE;
+      }
+      break;
+    }
+  }
+  return FALSE;
+}
+
+void DoConnect() {
+  if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_CONNECT), g_main, ConnectDlgProc, 0) == IDOK) {
+    LoadEvents();
+  }
+}
+
+void DoNew() {
+  if (!g_connected) {
+    MessageBoxW(g_main, L"Conéctese primero (o use modo demo).", L"Cliente CalDAV", MB_ICONINFORMATION);
+    return;
+  }
+  CalendarEvent ev;
+  ev.title = L"Nuevo evento";
+  SYSTEMTIME st{};
+  GetLocalTime(&st);
+  wchar_t buf[40];
+  swprintf(buf, 40, L"%04d-%02d-%02dT%02d:00", st.wYear, st.wMonth, st.wDay,
+           (st.wHour + 1) % 24);
+  ev.startIso = buf;
+  swprintf(buf, 40, L"%04d-%02d-%02dT%02d:00", st.wYear, st.wMonth, st.wDay,
+           (st.wHour + 2) % 24);
+  ev.endIso = buf;
+
+  EventDlgData data{&ev, true};
+  if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_EVENT), g_main, EventDlgProc, (LPARAM)&data) !=
+      IDOK)
+    return;
+
+  try {
+    if (g_cfg.demoMode) {
+      g_demo->Create(ev);
+    } else {
+      g_client.PutEvent(g_cfg, ev);
+    }
+    LoadEvents();
+    SetStatus(L"Evento creado.");
+  } catch (const std::exception& ex) {
+    MessageBoxA(g_main, ex.what(), "Error al crear", MB_ICONERROR);
+  }
+}
+
+void DoEdit() {
+  int idx = SelectedIndex();
+  if (idx < 0) {
+    MessageBoxW(g_main, L"Seleccione un evento.", L"Editar", MB_ICONINFORMATION);
+    return;
+  }
+  CalendarEvent ev = g_events[idx];
+  EventDlgData data{&ev, false};
+  if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_EVENT), g_main, EventDlgProc, (LPARAM)&data) !=
+      IDOK)
+    return;
+  try {
+    if (g_cfg.demoMode) {
+      g_demo->Update(ev);
+    } else {
+      g_client.UpdateEvent(g_cfg, ev);
+    }
+    LoadEvents();
+    SetStatus(L"Evento actualizado.");
+  } catch (const std::exception& ex) {
+    MessageBoxA(g_main, ex.what(), "Error al editar", MB_ICONERROR);
+  }
+}
+
+void DoDelete() {
+  int idx = SelectedIndex();
+  if (idx < 0) {
+    MessageBoxW(g_main, L"Seleccione un evento.", L"Eliminar", MB_ICONINFORMATION);
+    return;
+  }
+  std::wstring q = L"¿Eliminar «" + g_events[idx].title + L"»?";
+  if (MessageBoxW(g_main, q.c_str(), L"Eliminar evento", MB_YESNO | MB_ICONWARNING) != IDYES)
+    return;
+  try {
+    if (g_cfg.demoMode) {
+      g_demo->Delete(g_events[idx].uid);
+    } else {
+      g_client.RemoveEvent(g_cfg, g_events[idx]);
+    }
+    LoadEvents();
+    SetStatus(L"Evento eliminado.");
+  } catch (const std::exception& ex) {
+    MessageBoxA(g_main, ex.what(), "Error al eliminar", MB_ICONERROR);
+  }
+}
+
+void Layout(HWND hwnd) {
+  RECT rc{};
+  GetClientRect(hwnd, &rc);
+  const int pad = 8;
+  const int btnH = 28;
+  const int btnW = 110;
+  const int statusH = 22;
+  int x = pad;
+  int y = pad;
+  HWND btns[] = {
+      GetDlgItem(hwnd, IDC_BTN_CONNECT), GetDlgItem(hwnd, IDC_BTN_REFRESH),
+      GetDlgItem(hwnd, IDC_BTN_NEW),     GetDlgItem(hwnd, IDC_BTN_EDIT),
+      GetDlgItem(hwnd, IDC_BTN_DELETE),
+  };
+  for (HWND b : btns) {
+    if (b) {
+      MoveWindow(b, x, y, btnW, btnH, TRUE);
+      x += btnW + 6;
+    }
+  }
+  y += btnH + pad;
+  if (g_list)
+    MoveWindow(g_list, pad, y, rc.right - 2 * pad, rc.bottom - y - statusH - pad, TRUE);
+  if (g_status)
+    MoveWindow(g_status, pad, rc.bottom - statusH - 2, rc.right - 2 * pad, statusH, TRUE);
+}
+
+LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+  switch (msg) {
+    case WM_CREATE: {
+      CreateWindowW(L"BUTTON", L"Conectar…", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0,
+                    hwnd, (HMENU)(INT_PTR)IDC_BTN_CONNECT, g_inst, nullptr);
+      CreateWindowW(L"BUTTON", L"Actualizar", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0,
+                    hwnd, (HMENU)(INT_PTR)IDC_BTN_REFRESH, g_inst, nullptr);
+      CreateWindowW(L"BUTTON", L"Nuevo evento", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0,
+                    hwnd, (HMENU)(INT_PTR)IDC_BTN_NEW, g_inst, nullptr);
+      CreateWindowW(L"BUTTON", L"Editar", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0, hwnd,
+                    (HMENU)(INT_PTR)IDC_BTN_EDIT, g_inst, nullptr);
+      CreateWindowW(L"BUTTON", L"Eliminar", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0,
+                    hwnd, (HMENU)(INT_PTR)IDC_BTN_DELETE, g_inst, nullptr);
+
+      g_list = CreateWindowW(WC_LISTVIEWW, L"",
+                             WS_CHILD | WS_VISIBLE | WS_BORDER | LVS_REPORT | LVS_SINGLESEL |
+                                 LVS_SHOWSELALWAYS,
+                             0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)IDC_LIST, g_inst, nullptr);
+      ListView_SetExtendedListViewStyle(g_list, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
+
+      LVCOLUMNW col{};
+      col.mask = LVCF_TEXT | LVCF_WIDTH;
+      col.pszText = (LPWSTR)L"Título";
+      col.cx = 220;
+      ListView_InsertColumn(g_list, 0, &col);
+      col.pszText = (LPWSTR)L"Inicio";
+      col.cx = 140;
+      ListView_InsertColumn(g_list, 1, &col);
+      col.pszText = (LPWSTR)L"Fin";
+      col.cx = 140;
+      ListView_InsertColumn(g_list, 2, &col);
+      col.pszText = (LPWSTR)L"Lugar";
+      col.cx = 160;
+      ListView_InsertColumn(g_list, 3, &col);
+
+      g_status = CreateWindowW(L"STATIC", L"No conectado. Pulse Conectar… o use modo demo.",
+                               WS_CHILD | WS_VISIBLE | SS_LEFT, 0, 0, 0, 0, hwnd,
+                               (HMENU)(INT_PTR)IDC_STATUS, g_inst, nullptr);
+
+      NONCLIENTMETRICSW ncm{sizeof(ncm)};
+      SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0);
+      HFONT font = CreateFontIndirectW(&ncm.lfMessageFont);
+      EnumChildWindows(
+          hwnd,
+          [](HWND child, LPARAM lp) -> BOOL {
+            SendMessageW(child, WM_SETFONT, (WPARAM)lp, TRUE);
+            return TRUE;
+          },
+          (LPARAM)font);
+
+      Layout(hwnd);
+      return 0;
+    }
+    case WM_SIZE:
+      Layout(hwnd);
+      return 0;
+    case WM_COMMAND: {
+      switch (LOWORD(wParam)) {
+        case IDC_BTN_CONNECT:
+          DoConnect();
+          break;
+        case IDC_BTN_REFRESH:
+          if (g_connected)
+            LoadEvents();
+          else
+            DoConnect();
+          break;
+        case IDC_BTN_NEW:
+          DoNew();
+          break;
+        case IDC_BTN_EDIT:
+          DoEdit();
+          break;
+        case IDC_BTN_DELETE:
+          DoDelete();
+          break;
+      }
+      return 0;
+    }
+    case WM_NOTIFY: {
+      auto* nm = reinterpret_cast<LPNMHDR>(lParam);
+      if (nm->idFrom == IDC_LIST && nm->code == NM_DBLCLK) {
+        DoEdit();
+        return 0;
+      }
+      break;
+    }
+    case WM_DESTROY:
+      PostQuitMessage(0);
+      return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+}  // namespace
+
+int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
+  g_inst = hInstance;
+  INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES};
+  InitCommonControlsEx(&icc);
+
+  LoadSettings();
+
+  WNDCLASSEXW wc{sizeof(wc)};
+  wc.style = CS_HREDRAW | CS_VREDRAW;
+  wc.lpfnWndProc = WndProc;
+  wc.hInstance = hInstance;
+  wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+  wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+  wc.lpszClassName = L"ClienteCalDAVMain";
+  wc.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(IDI_APP));
+  wc.hIconSm = wc.hIcon;
+  RegisterClassExW(&wc);
+
+  g_main = CreateWindowExW(0, wc.lpszClassName, L"Cliente CalDAV",
+                           WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, 860, 520,
+                           nullptr, nullptr, hInstance, nullptr);
+  ShowWindow(g_main, nCmdShow);
+  UpdateWindow(g_main);
+
+  // Auto-open connection dialog on first run feel
+  PostMessageW(g_main, WM_COMMAND, IDC_BTN_CONNECT, 0);
+
+  MSG msg;
+  while (GetMessageW(&msg, nullptr, 0, 0)) {
+    TranslateMessage(&msg);
+    DispatchMessageW(&msg);
+  }
+  return (int)msg.wParam;
+}
