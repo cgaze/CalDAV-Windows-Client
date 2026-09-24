@@ -50,6 +50,7 @@ void SaveSettings() {
   const std::wstring path = SettingsPath();
   WritePrivateProfileStringW(L"conexion", L"url", g_cfg.serverUrl.c_str(), path.c_str());
   WritePrivateProfileStringW(L"conexion", L"usuario", g_cfg.username.c_str(), path.c_str());
+  WritePrivateProfileStringW(L"conexion", L"calendario", g_cfg.calendarUrl.c_str(), path.c_str());
   WritePrivateProfileStringW(L"conexion", L"demo", g_cfg.demoMode ? L"1" : L"0", path.c_str());
   // Password intentionally not persisted in plain text for safety.
 }
@@ -61,6 +62,8 @@ void LoadSettings() {
   g_cfg.serverUrl = buf;
   GetPrivateProfileStringW(L"conexion", L"usuario", L"", buf, 1024, path.c_str());
   g_cfg.username = buf;
+  GetPrivateProfileStringW(L"conexion", L"calendario", L"", buf, 1024, path.c_str());
+  g_cfg.calendarUrl = buf;
   GetPrivateProfileStringW(L"conexion", L"demo", L"1", buf, 1024, path.c_str());
   g_cfg.demoMode = (buf[0] == L'1');
 }
@@ -131,11 +134,18 @@ void LoadEvents() {
       SetStatus(L"Modo demo — " + std::to_wstring(g_events.size()) + L" eventos (sin servidor).");
     } else {
       g_events = g_client.ListEvents(g_cfg, RangeStart(), RangeEnd());
-      if (!g_client.LastError().empty() && g_events.empty()) {
-        MessageBoxW(g_main, g_client.LastError().c_str(), L"CalDAV", MB_ICONWARNING);
-        SetStatus(g_client.LastError());
+      if (g_events.empty()) {
+        std::wstring msg = g_client.LastError();
+        if (msg.empty())
+          msg = L"No hay eventos en el rango actual (−30 / +90 días) en:\n" + g_cfg.calendarUrl;
+        MessageBoxW(g_main, msg.c_str(), L"Sin eventos", MB_ICONINFORMATION);
+        SetStatus(L"0 eventos — " + g_cfg.calendarUrl);
       } else {
-        SetStatus(L"Conectado — " + std::to_wstring(g_events.size()) + L" eventos.");
+        SetStatus(L"Conectado («" +
+                  (g_cfg.calendarUrl.size() > 48
+                       ? (L"…" + g_cfg.calendarUrl.substr(g_cfg.calendarUrl.size() - 48))
+                       : g_cfg.calendarUrl) +
+                  L"») — " + std::to_wstring(g_events.size()) + L" eventos.");
       }
     }
     RefreshList();
@@ -202,7 +212,12 @@ INT_PTR CALLBACK ConnectDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         g_cfg.calendarUrl = result.calendarUrl;
         g_connected = true;
         SaveSettings();
-        std::wstring msg = L"Conectado a: " + result.calendarDisplayName + L"\n" + result.calendarUrl;
+        std::wstring msg = L"Calendario: " + result.calendarDisplayName + L"\n\nURL de colección:\n" +
+                           result.calendarUrl +
+                           L"\n\nSi no aparecen eventos, compruebe que esta URL sea la del "
+                           L"calendario (no solo la raíz del servidor) y pulse Actualizar.";
+        if (!g_client.LastError().empty())
+          msg += L"\n\n" + g_client.LastError();
         MessageBoxW(hwnd, msg.c_str(), L"Conexión", MB_ICONINFORMATION);
         EndDialog(hwnd, IDOK);
         return TRUE;

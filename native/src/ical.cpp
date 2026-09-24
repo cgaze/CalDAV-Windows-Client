@@ -137,44 +137,54 @@ std::wstring BuildIcal(const CalendarEvent& ev) {
   return ss.str();
 }
 
-static std::wstring ParseIcalDate(const std::string& raw, const std::string& params) {
-  bool isDate = params.find("VALUE=DATE") != std::string::npos || raw.size() == 8;
-  if (isDate && raw.size() >= 8) {
-    int y = std::stoi(raw.substr(0, 4));
-    int m = std::stoi(raw.substr(4, 2));
-    int d = std::stoi(raw.substr(6, 2));
-    wchar_t buf[40];
-    swprintf(buf, 40, L"%04d-%02d-%02dT00:00:00Z", y, m, d);
-    return buf;
-  }
-  // YYYYMMDDTHHMMSSZ
-  if (raw.size() >= 15) {
-    int y = std::stoi(raw.substr(0, 4));
-    int m = std::stoi(raw.substr(4, 2));
-    int d = std::stoi(raw.substr(6, 2));
-    int hh = std::stoi(raw.substr(9, 2));
-    int mi = std::stoi(raw.substr(11, 2));
-    int se = std::stoi(raw.substr(13, 2));
-    wchar_t buf[40];
-    if (raw.back() == 'Z' || (raw.size() > 15 && raw[15] == 'Z')) {
-      swprintf(buf, 40, L"%04d-%02d-%02dT%02d:%02d:%02dZ", y, m, d, hh, mi, se);
-    } else {
-      SYSTEMTIME local{};
-      local.wYear = (WORD)y;
-      local.wMonth = (WORD)m;
-      local.wDay = (WORD)d;
-      local.wHour = (WORD)hh;
-      local.wMinute = (WORD)mi;
-      local.wSecond = (WORD)se;
-      FILETIME ftLocal{}, ftUtc{};
-      SystemTimeToFileTime(&local, &ftLocal);
-      LocalFileTimeToFileTime(&ftLocal, &ftUtc);
-      SYSTEMTIME utc{};
-      FileTimeToSystemTime(&ftUtc, &utc);
-      swprintf(buf, 40, L"%04d-%02d-%02dT%02d:%02d:%02dZ", utc.wYear, utc.wMonth, utc.wDay,
-               utc.wHour, utc.wMinute, utc.wSecond);
+static std::wstring ParseIcalDate(const std::string& rawIn, const std::string& params) {
+  std::string raw = rawIn;
+  // Trim
+  while (!raw.empty() && isspace(static_cast<unsigned char>(raw.front()))) raw.erase(raw.begin());
+  while (!raw.empty() && isspace(static_cast<unsigned char>(raw.back()))) raw.pop_back();
+  bool isDate = params.find("VALUE=DATE") != std::string::npos ||
+                (raw.size() == 8 && raw.find('T') == std::string::npos);
+  try {
+    if (isDate && raw.size() >= 8) {
+      int y = std::stoi(raw.substr(0, 4));
+      int m = std::stoi(raw.substr(4, 2));
+      int d = std::stoi(raw.substr(6, 2));
+      wchar_t buf[40];
+      swprintf(buf, 40, L"%04d-%02d-%02dT00:00:00Z", y, m, d);
+      return buf;
     }
-    return buf;
+    // YYYYMMDDTHHMMSS[Z]
+    if (raw.size() >= 15 && raw[8] == 'T') {
+      int y = std::stoi(raw.substr(0, 4));
+      int m = std::stoi(raw.substr(4, 2));
+      int d = std::stoi(raw.substr(6, 2));
+      int hh = std::stoi(raw.substr(9, 2));
+      int mi = std::stoi(raw.substr(11, 2));
+      int se = std::stoi(raw.substr(13, 2));
+      wchar_t buf[40];
+      bool isZ = raw.back() == 'Z' || (raw.size() > 15 && raw[15] == 'Z');
+      if (isZ) {
+        swprintf(buf, 40, L"%04d-%02d-%02dT%02d:%02d:%02dZ", y, m, d, hh, mi, se);
+      } else {
+        SYSTEMTIME local{};
+        local.wYear = (WORD)y;
+        local.wMonth = (WORD)m;
+        local.wDay = (WORD)d;
+        local.wHour = (WORD)hh;
+        local.wMinute = (WORD)mi;
+        local.wSecond = (WORD)se;
+        FILETIME ftLocal{}, ftUtc{};
+        SystemTimeToFileTime(&local, &ftLocal);
+        LocalFileTimeToFileTime(&ftLocal, &ftUtc);
+        SYSTEMTIME utc{};
+        FileTimeToSystemTime(&ftUtc, &utc);
+        swprintf(buf, 40, L"%04d-%02d-%02dT%02d:%02d:%02dZ", utc.wYear, utc.wMonth, utc.wDay,
+                 utc.wHour, utc.wMinute, utc.wSecond);
+      }
+      return buf;
+    }
+  } catch (...) {
+    return Utf8ToWide(rawIn);
   }
   return Utf8ToWide(raw);
 }
