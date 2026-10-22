@@ -30,6 +30,8 @@ struct ConnectionConfig {
   std::wstring calendarUrl;
   bool demoMode = false;
   bool rememberPassword = true;
+  // If true, closing the main window hides to the notification area instead of exiting.
+  bool closeToTray = false;
 };
 
 struct ConnectResult {

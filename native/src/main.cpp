@@ -15,6 +15,7 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <shlobj.h>
+#include <shellapi.h>
 #include <string>
 #include <vector>
 #include <memory>
@@ -27,6 +28,8 @@
 
 namespace {
 
+constexpr UINT WM_TRAYICON = WM_APP + 1;
+
 HINSTANCE g_inst = nullptr;
 HWND g_main = nullptr;
 HWND g_list = nullptr;
@@ -37,6 +40,9 @@ std::unique_ptr<DemoStore> g_demo;
 CalDavClient g_client;
 std::vector<CalendarEvent> g_events;
 bool g_connected = false;
+bool g_trayVisible = false;
+bool g_exitRequested = false;
+NOTIFYICONDATAW g_nid{};
 
 std::wstring SettingsPath() {
   wchar_t path[MAX_PATH]{};
@@ -65,6 +71,7 @@ void SaveSettings() {
   WritePrivateProfileStringW(L"conexion", L"demo", g_cfg.demoMode ? L"1" : L"0", path.c_str());
   WritePrivateProfileStringW(L"conexion", L"recordar", g_cfg.rememberPassword ? L"1" : L"0",
                              path.c_str());
+  WritePrivateProfileStringW(L"ui", L"bandeja", g_cfg.closeToTray ? L"1" : L"0", path.c_str());
   // Password goes to Windows Credential Manager, never to settings.ini.
   PersistPassword();
 }
@@ -82,11 +89,59 @@ void LoadSettings() {
   g_cfg.demoMode = (buf[0] == L'1');
   GetPrivateProfileStringW(L"conexion", L"recordar", L"1", buf, 1024, path.c_str());
   g_cfg.rememberPassword = (buf[0] == L'1');
+  GetPrivateProfileStringW(L"ui", L"bandeja", L"0", buf, 1024, path.c_str());
+  g_cfg.closeToTray = (buf[0] == L'1');
 
   g_cfg.password.clear();
   if (g_cfg.rememberPassword && !g_cfg.demoMode && !g_cfg.username.empty()) {
     LoadStoredPassword(g_cfg.serverUrl, g_cfg.username, g_cfg.password);
   }
+}
+
+void HideTrayIcon() {
+  if (!g_trayVisible) return;
+  Shell_NotifyIconW(NIM_DELETE, &g_nid);
+  g_trayVisible = false;
+}
+
+void ShowTrayIcon() {
+  if (g_trayVisible || !g_main) return;
+  ZeroMemory(&g_nid, sizeof(g_nid));
+  g_nid.cbSize = sizeof(g_nid);
+  g_nid.hWnd = g_main;
+  g_nid.uID = 1;
+  g_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+  g_nid.uCallbackMessage = WM_TRAYICON;
+  g_nid.hIcon = LoadIconW(g_inst, MAKEINTRESOURCEW(IDI_APP));
+  if (!g_nid.hIcon) g_nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+  lstrcpynW(g_nid.szTip, L"Cliente CalDAV", ARRAYSIZE(g_nid.szTip));
+  if (Shell_NotifyIconW(NIM_ADD, &g_nid)) g_trayVisible = true;
+}
+
+void RestoreFromTray() {
+  HideTrayIcon();
+  ShowWindow(g_main, SW_SHOW);
+  ShowWindow(g_main, SW_RESTORE);
+  SetForegroundWindow(g_main);
+}
+
+void RequestExit() {
+  g_exitRequested = true;
+  HideTrayIcon();
+  if (g_main) DestroyWindow(g_main);
+}
+
+void ShowTrayMenu() {
+  POINT pt{};
+  GetCursorPos(&pt);
+  HMENU menu = CreatePopupMenu();
+  AppendMenuW(menu, MF_STRING, IDM_TRAY_RESTORE, L"Restaurar");
+  AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(menu, MF_STRING, IDM_TRAY_EXIT, L"Salir");
+  SetForegroundWindow(g_main);
+  TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, 0, g_main, nullptr);
+  DestroyMenu(menu);
+  PostMessageW(g_main, WM_NULL, 0, 0);
 }
 
 void SetStatus(const std::wstring& text) {
@@ -448,6 +503,37 @@ void DoConnect() {
   }
 }
 
+INT_PTR CALLBACK OptionsDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM) {
+  switch (msg) {
+    case WM_INITDIALOG:
+      CheckDlgButton(hwnd, IDC_OPT_CLOSE_TO_TRAY,
+                     g_cfg.closeToTray ? BST_CHECKED : BST_UNCHECKED);
+      return TRUE;
+    case WM_COMMAND: {
+      const int id = LOWORD(wParam);
+      if (id == IDC_OPT_CANCEL || id == IDCANCEL) {
+        EndDialog(hwnd, IDCANCEL);
+        return TRUE;
+      }
+      if (id == IDC_OPT_OK || id == IDOK) {
+        g_cfg.closeToTray = IsDlgButtonChecked(hwnd, IDC_OPT_CLOSE_TO_TRAY) == BST_CHECKED;
+        SaveSettings();
+        if (!g_cfg.closeToTray && g_trayVisible && IsWindowVisible(g_main)) {
+          HideTrayIcon();
+        }
+        EndDialog(hwnd, IDOK);
+        return TRUE;
+      }
+      break;
+    }
+  }
+  return FALSE;
+}
+
+void DoOptions() {
+  DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_OPTIONS), g_main, OptionsDlgProc, 0);
+}
+
 void DoNew() {
   if (!g_connected) {
     MessageBoxW(g_main, L"Conéctese primero (o use modo demo).", L"Cliente CalDAV", MB_ICONINFORMATION);
@@ -541,7 +627,7 @@ void Layout(HWND hwnd) {
   HWND btns[] = {
       GetDlgItem(hwnd, IDC_BTN_CONNECT), GetDlgItem(hwnd, IDC_BTN_REFRESH),
       GetDlgItem(hwnd, IDC_BTN_NEW),     GetDlgItem(hwnd, IDC_BTN_EDIT),
-      GetDlgItem(hwnd, IDC_BTN_DELETE),
+      GetDlgItem(hwnd, IDC_BTN_DELETE),  GetDlgItem(hwnd, IDC_BTN_OPTIONS),
   };
   for (HWND b : btns) {
     if (b) {
@@ -569,6 +655,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     (HMENU)(INT_PTR)IDC_BTN_EDIT, g_inst, nullptr);
       CreateWindowW(L"BUTTON", L"Eliminar", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0,
                     hwnd, (HMENU)(INT_PTR)IDC_BTN_DELETE, g_inst, nullptr);
+      CreateWindowW(L"BUTTON", L"Opciones…", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0,
+                    hwnd, (HMENU)(INT_PTR)IDC_BTN_OPTIONS, g_inst, nullptr);
 
       g_list = CreateWindowW(WC_LISTVIEWW, L"",
                              WS_CHILD | WS_VISIBLE | WS_BORDER | LVS_REPORT | LVS_SINGLESEL |
@@ -635,6 +723,15 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case IDC_BTN_DELETE:
           DoDelete();
           break;
+        case IDC_BTN_OPTIONS:
+          DoOptions();
+          break;
+        case IDM_TRAY_RESTORE:
+          RestoreFromTray();
+          break;
+        case IDM_TRAY_EXIT:
+          RequestExit();
+          break;
       }
       return 0;
     }
@@ -646,7 +743,29 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       }
       break;
     }
+    case WM_TRAYICON: {
+      if (lParam == WM_LBUTTONDBLCLK || lParam == WM_LBUTTONUP) {
+        RestoreFromTray();
+        return 0;
+      }
+      if (lParam == WM_RBUTTONUP || lParam == WM_CONTEXTMENU) {
+        ShowTrayMenu();
+        return 0;
+      }
+      return 0;
+    }
+    case WM_CLOSE:
+      if (!g_exitRequested && g_cfg.closeToTray) {
+        ShowWindow(hwnd, SW_HIDE);
+        ShowTrayIcon();
+        SetStatus(L"En bandeja del sistema. Clic en el icono para restaurar o salir.");
+        return 0;
+      }
+      HideTrayIcon();
+      DestroyWindow(hwnd);
+      return 0;
     case WM_DESTROY:
+      HideTrayIcon();
       PostQuitMessage(0);
       return 0;
   }

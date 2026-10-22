@@ -3,6 +3,7 @@
 #define IDD_CONNECT                 101
 #define IDD_EVENT                   102
 #define IDD_ALARM                   103
+#define IDD_OPTIONS                 104
 
 #define IDC_URL                     1001
 #define IDC_USER                    1002
@@ -11,6 +12,10 @@
 #define IDC_CONNECT_OK              1005
 #define IDC_CONNECT_CANCEL          1006
 #define IDC_REMEMBER_PASS           1007
+
+#define IDC_OPT_CLOSE_TO_TRAY       1301
+#define IDC_OPT_OK                  1302
+#define IDC_OPT_CANCEL              1303
 
 #define IDC_EV_TITLE                1101
 #define IDC_EV_START                1102
@@ -38,5 +43,9 @@
 #define IDC_BTN_EDIT                2005
 #define IDC_BTN_DELETE              2006
 #define IDC_STATUS                  2007
+#define IDC_BTN_OPTIONS             2008
+
+#define IDM_TRAY_RESTORE            4001
+#define IDM_TRAY_EXIT               4002
 
 #define IDI_APP                     1

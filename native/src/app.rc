@@ -66,3 +66,14 @@ BEGIN
     DEFPUSHBUTTON   "Aceptar", IDC_AL_OK, 130, 96, 60, 16
     PUSHBUTTON      "Cancelar", IDC_AL_CANCEL, 198, 96, 60, 16
 END
+
+IDD_OPTIONS DIALOG 0, 0, 320, 110
+STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Opciones"
+FONT 9, "MS Shell Dlg"
+BEGIN
+    CONTROL         "Al cerrar, minimizar a la bandeja del sistema", IDC_OPT_CLOSE_TO_TRAY, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 12, 16, 296, 12
+    LTEXT           "Con esta opción activa, la X oculta la ventana. Use el icono de la bandeja para restaurar o salir.", -1, 12, 36, 296, 28
+    DEFPUSHBUTTON   "Aceptar", IDC_OPT_OK, 170, 80, 60, 16
+    PUSHBUTTON      "Cancelar", IDC_OPT_CANCEL, 238, 80, 60, 16
+END
