@@ -411,6 +411,31 @@ std::vector<CalendarEvent> ParseIcalEvents(const std::string& icsUtf8) {
   return events;
 }
 
+bool IsoToLocalSystemTime(const std::wstring& iso, SYSTEMTIME& stLocal, bool& hasTime) {
+  SYSTEMTIME st{};
+  if (!ParseIso(iso, st, hasTime)) return false;
+  if (hasTime && iso.find(L'Z') != std::wstring::npos) {
+    FILETIME ftUtc{}, ftLocal{};
+    if (!SystemTimeToFileTime(&st, &ftUtc)) return false;
+    if (!FileTimeToLocalFileTime(&ftUtc, &ftLocal)) return false;
+    if (!FileTimeToSystemTime(&ftLocal, &stLocal)) return false;
+  } else {
+    stLocal = st;
+  }
+  return true;
+}
+
+std::wstring LocalSystemTimeToIso(const SYSTEMTIME& st, bool allDay) {
+  wchar_t buf[40];
+  if (allDay) {
+    swprintf(buf, 40, L"%04d-%02d-%02d", st.wYear, st.wMonth, st.wDay);
+  } else {
+    swprintf(buf, 40, L"%04d-%02d-%02dT%02d:%02d", st.wYear, st.wMonth, st.wDay, st.wHour,
+             st.wMinute);
+  }
+  return buf;
+}
+
 std::wstring FormatDisplayDate(const std::wstring& iso, bool allDay) {
   SYSTEMTIME st{};
   bool hasTime = false;

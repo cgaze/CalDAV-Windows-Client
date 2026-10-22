@@ -405,6 +405,39 @@ INT_PTR CALLBACK AlarmDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
   return FALSE;
 }
 
+void SetEventDateTimePickers(HWND hwnd, int idDate, int idTime, const std::wstring& iso) {
+  SYSTEMTIME st{};
+  GetLocalTime(&st);
+  bool hasTime = false;
+  if (!iso.empty()) IsoToLocalSystemTime(iso, st, hasTime);
+  DateTime_SetSystemtime(GetDlgItem(hwnd, idDate), GDT_VALID, &st);
+  DateTime_SetSystemtime(GetDlgItem(hwnd, idTime), GDT_VALID, &st);
+}
+
+std::wstring ReadEventDateTimeIso(HWND hwnd, int idDate, int idTime, bool allDay) {
+  SYSTEMTIME dateSt{}, timeSt{};
+  if (DateTime_GetSystemtime(GetDlgItem(hwnd, idDate), &dateSt) != GDT_VALID) return {};
+  if (!allDay) {
+    if (DateTime_GetSystemtime(GetDlgItem(hwnd, idTime), &timeSt) != GDT_VALID) return {};
+    dateSt.wHour = timeSt.wHour;
+    dateSt.wMinute = timeSt.wMinute;
+    dateSt.wSecond = 0;
+    dateSt.wMilliseconds = 0;
+  } else {
+    dateSt.wHour = 0;
+    dateSt.wMinute = 0;
+    dateSt.wSecond = 0;
+    dateSt.wMilliseconds = 0;
+  }
+  return LocalSystemTimeToIso(dateSt, allDay);
+}
+
+void UpdateEventTimePickersEnabled(HWND hwnd) {
+  const bool allDay = IsDlgButtonChecked(hwnd, IDC_EV_ALLDAY) == BST_CHECKED;
+  EnableWindow(GetDlgItem(hwnd, IDC_EV_START_TIME), !allDay);
+  EnableWindow(GetDlgItem(hwnd, IDC_EV_END_TIME), !allDay);
+}
+
 INT_PTR CALLBACK EventDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
   EventDlgData* data = reinterpret_cast<EventDlgData*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
   switch (msg) {
@@ -414,11 +447,12 @@ INT_PTR CALLBACK EventDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
       data->alarms = data->ev->alarms;
       SetWindowTextW(hwnd, data->isNew ? L"Nuevo evento" : L"Editar evento");
       SetDlgItemTextW(hwnd, IDC_EV_TITLE, data->ev->title.c_str());
-      SetDlgItemTextW(hwnd, IDC_EV_START, data->ev->startIso.c_str());
-      SetDlgItemTextW(hwnd, IDC_EV_END, data->ev->endIso.c_str());
+      SetEventDateTimePickers(hwnd, IDC_EV_START_DATE, IDC_EV_START_TIME, data->ev->startIso);
+      SetEventDateTimePickers(hwnd, IDC_EV_END_DATE, IDC_EV_END_TIME, data->ev->endIso);
       SetDlgItemTextW(hwnd, IDC_EV_LOCATION, data->ev->location.c_str());
       SetDlgItemTextW(hwnd, IDC_EV_DESC, data->ev->description.c_str());
       CheckDlgButton(hwnd, IDC_EV_ALLDAY, data->ev->allDay ? BST_CHECKED : BST_UNCHECKED);
+      UpdateEventTimePickersEnabled(hwnd);
       SetDlgItemTextW(hwnd, IDC_EV_ALARM_ADD, L"Añadir");
       RefreshAlarmList(hwnd, data->alarms);
       return TRUE;
@@ -427,6 +461,10 @@ INT_PTR CALLBACK EventDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
       const int id = LOWORD(wParam);
       if (id == IDC_EV_CANCEL || id == IDCANCEL) {
         EndDialog(hwnd, IDCANCEL);
+        return TRUE;
+      }
+      if (id == IDC_EV_ALLDAY && HIWORD(wParam) == BN_CLICKED) {
+        UpdateEventTimePickersEnabled(hwnd);
         return TRUE;
       }
       if (id == IDC_EV_ALARM_ADD) {
@@ -474,18 +512,24 @@ INT_PTR CALLBACK EventDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         wchar_t buf[2048]{};
         GetDlgItemTextW(hwnd, IDC_EV_TITLE, buf, 2048);
         data->ev->title = buf;
-        GetDlgItemTextW(hwnd, IDC_EV_START, buf, 2048);
-        data->ev->startIso = buf;
-        GetDlgItemTextW(hwnd, IDC_EV_END, buf, 2048);
-        data->ev->endIso = buf;
+        data->ev->allDay = IsDlgButtonChecked(hwnd, IDC_EV_ALLDAY) == BST_CHECKED;
+        data->ev->startIso =
+            ReadEventDateTimeIso(hwnd, IDC_EV_START_DATE, IDC_EV_START_TIME, data->ev->allDay);
+        data->ev->endIso =
+            ReadEventDateTimeIso(hwnd, IDC_EV_END_DATE, IDC_EV_END_TIME, data->ev->allDay);
         GetDlgItemTextW(hwnd, IDC_EV_LOCATION, buf, 2048);
         data->ev->location = buf;
         GetDlgItemTextW(hwnd, IDC_EV_DESC, buf, 2048);
         data->ev->description = buf;
-        data->ev->allDay = IsDlgButtonChecked(hwnd, IDC_EV_ALLDAY) == BST_CHECKED;
         data->ev->alarms = data->alarms;
         if (data->ev->title.empty() || data->ev->startIso.empty() || data->ev->endIso.empty()) {
           MessageBoxW(hwnd, L"Título, inicio y fin son obligatorios.", L"Evento", MB_ICONINFORMATION);
+          return TRUE;
+        }
+        // Compare as YYYYMMDDHHMM numerically via string compare works for ISO local form.
+        if (data->ev->endIso < data->ev->startIso) {
+          MessageBoxW(hwnd, L"La fecha/hora de fin debe ser posterior al inicio.", L"Evento",
+                      MB_ICONINFORMATION);
           return TRUE;
         }
         EndDialog(hwnd, IDOK);
@@ -776,7 +820,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
 int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
   g_inst = hInstance;
-  INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES};
+  INITCOMMONCONTROLSEX icc{sizeof(icc),
+                           ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES | ICC_DATE_CLASSES};
   InitCommonControlsEx(&icc);
 
   LoadSettings();

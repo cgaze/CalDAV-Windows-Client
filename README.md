@@ -40,7 +40,7 @@ Los artefactos compilados de esta rama están en `dist/`:
 
 1. Pulse **Conectar…**
 2. Indique URL CalDAV, usuario y contraseña **o** active **Modo demo (sin servidor)**
-3. Gestione eventos con **Nuevo evento**, **Editar** y **Eliminar** (doble clic también edita)
+3. Gestione eventos con **Nuevo evento**, **Editar** y **Eliminar** (doble clic también edita). Inicio/fin se eligen con calendario y reloj nativos (o «Todo el día»)
 4. En el diálogo del evento: **Notificaciones** → Añadir / Editar / Eliminar avisos (VALARM: minutos, horas o días antes del inicio)
 5. En **Opciones…** puede activar *Al cerrar, minimizar a la bandeja del sistema* (restaurar o salir desde el icono)
 

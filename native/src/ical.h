@@ -1,6 +1,8 @@
 #pragma once
 
 #include "types.h"
+
+#include <windows.h>
 #include <string>
 #include <vector>
 
@@ -11,6 +13,11 @@ std::wstring Utf8ToWide(const std::string& s);
 std::string WideToUtf8(const std::wstring& s);
 std::wstring NewUid();
 std::wstring FormatDisplayDate(const std::wstring& iso, bool allDay);
+
+/** Parse ISO (local or …Z) into a local SYSTEMTIME for UI controls. */
+bool IsoToLocalSystemTime(const std::wstring& iso, SYSTEMTIME& stLocal, bool& hasTime);
+/** Format a local SYSTEMTIME as YYYY-MM-DD or YYYY-MM-DDTHH:MM for event storage. */
+std::wstring LocalSystemTimeToIso(const SYSTEMTIME& st, bool allDay);
 
 /** Human-readable label, e.g. "15 min antes", "1 hora antes". */
 std::wstring FormatAlarmLabel(const EventAlarm& alarm);

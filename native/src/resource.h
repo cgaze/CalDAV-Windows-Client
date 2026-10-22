@@ -18,8 +18,8 @@
 #define IDC_OPT_CANCEL              1303
 
 #define IDC_EV_TITLE                1101
-#define IDC_EV_START                1102
-#define IDC_EV_END                  1103
+#define IDC_EV_START_DATE           1102
+#define IDC_EV_END_DATE             1103
 #define IDC_EV_LOCATION             1104
 #define IDC_EV_DESC                 1105
 #define IDC_EV_ALLDAY               1106
@@ -29,6 +29,8 @@
 #define IDC_EV_ALARM_ADD            1110
 #define IDC_EV_ALARM_EDIT           1111
 #define IDC_EV_ALARM_DEL            1112
+#define IDC_EV_START_TIME           1113
+#define IDC_EV_END_TIME             1114
 
 #define IDC_AL_AMOUNT               1201
 #define IDC_AL_UNIT                 1202

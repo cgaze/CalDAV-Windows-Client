@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <commctrl.h>
 #include "resource.h"
 
 #pragma code_page(65001)
@@ -32,21 +33,23 @@ FONT 9, "MS Shell Dlg"
 BEGIN
     LTEXT           "Título:", -1, 12, 12, 70, 10
     EDITTEXT        IDC_EV_TITLE, 90, 10, 256, 14, ES_AUTOHSCROLL
-    LTEXT           "Inicio:", -1, 12, 34, 70, 10
-    EDITTEXT        IDC_EV_START, 90, 32, 256, 14, ES_AUTOHSCROLL
-    LTEXT           "Fin:", -1, 12, 56, 70, 10
-    EDITTEXT        IDC_EV_END, 90, 54, 256, 14, ES_AUTOHSCROLL
-    LTEXT           "Lugar:", -1, 12, 78, 70, 10
-    EDITTEXT        IDC_EV_LOCATION, 90, 76, 256, 14, ES_AUTOHSCROLL
-    LTEXT           "Descripción:", -1, 12, 100, 70, 10
-    EDITTEXT        IDC_EV_DESC, 90, 98, 256, 40, ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL
-    CONTROL         "Todo el día", IDC_EV_ALLDAY, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 90, 144, 100, 12
-    LTEXT           "Notificaciones:", -1, 12, 164, 90, 10
-    LISTBOX         IDC_EV_ALARMS, 12, 176, 250, 70, LBS_NOTIFY | WS_VSCROLL | WS_BORDER | WS_TABSTOP
-    PUSHBUTTON      "Añadir", IDC_EV_ALARM_ADD, 270, 176, 76, 16
-    PUSHBUTTON      "Editar", IDC_EV_ALARM_EDIT, 270, 196, 76, 16
-    PUSHBUTTON      "Eliminar", IDC_EV_ALARM_DEL, 270, 216, 76, 16
-    LTEXT           "Formato fechas: AAAA-MM-DDTHH:MM", -1, 12, 254, 330, 10
+    LTEXT           "Inicio:", -1, 12, 36, 70, 10
+    CONTROL         "", IDC_EV_START_DATE, "SysDateTimePick32", DTS_SHORTDATEFORMAT | WS_TABSTOP, 90, 32, 110, 15
+    CONTROL         "", IDC_EV_START_TIME, "SysDateTimePick32", DTS_TIMEFORMAT | WS_TABSTOP, 208, 32, 90, 15
+    LTEXT           "Fin:", -1, 12, 58, 70, 10
+    CONTROL         "", IDC_EV_END_DATE, "SysDateTimePick32", DTS_SHORTDATEFORMAT | WS_TABSTOP, 90, 54, 110, 15
+    CONTROL         "", IDC_EV_END_TIME, "SysDateTimePick32", DTS_TIMEFORMAT | WS_TABSTOP, 208, 54, 90, 15
+    LTEXT           "Lugar:", -1, 12, 80, 70, 10
+    EDITTEXT        IDC_EV_LOCATION, 90, 78, 256, 14, ES_AUTOHSCROLL
+    LTEXT           "Descripción:", -1, 12, 102, 70, 10
+    EDITTEXT        IDC_EV_DESC, 90, 100, 256, 40, ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL
+    CONTROL         "Todo el día", IDC_EV_ALLDAY, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 90, 146, 100, 12
+    LTEXT           "Notificaciones:", -1, 12, 166, 90, 10
+    LISTBOX         IDC_EV_ALARMS, 12, 178, 250, 70, LBS_NOTIFY | WS_VSCROLL | WS_BORDER | WS_TABSTOP
+    PUSHBUTTON      "Añadir", IDC_EV_ALARM_ADD, 270, 178, 76, 16
+    PUSHBUTTON      "Editar", IDC_EV_ALARM_EDIT, 270, 198, 76, 16
+    PUSHBUTTON      "Eliminar", IDC_EV_ALARM_DEL, 270, 218, 76, 16
+    LTEXT           "Elija fecha y hora con los selectores (o marque Todo el día).", -1, 12, 256, 330, 10
     DEFPUSHBUTTON   "Guardar", IDC_EV_OK, 210, 290, 60, 16
     PUSHBUTTON      "Cancelar", IDC_EV_CANCEL, 278, 290, 60, 16
 END
