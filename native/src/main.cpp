@@ -10,6 +10,7 @@
 #include "ical.h"
 #include "caldav.h"
 #include "demo.h"
+#include "credentials.h"
 
 #include <windows.h>
 #include <commctrl.h>
@@ -22,6 +23,7 @@
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "advapi32.lib")
 
 namespace {
 
@@ -46,13 +48,25 @@ std::wstring SettingsPath() {
   return dir + L"\\settings.ini";
 }
 
+void PersistPassword() {
+  if (g_cfg.demoMode) return;
+  if (g_cfg.rememberPassword && !g_cfg.password.empty() && !g_cfg.username.empty()) {
+    SaveStoredPassword(g_cfg.serverUrl, g_cfg.username, g_cfg.password);
+  } else if (!g_cfg.username.empty()) {
+    DeleteStoredPassword(g_cfg.serverUrl, g_cfg.username);
+  }
+}
+
 void SaveSettings() {
   const std::wstring path = SettingsPath();
   WritePrivateProfileStringW(L"conexion", L"url", g_cfg.serverUrl.c_str(), path.c_str());
   WritePrivateProfileStringW(L"conexion", L"usuario", g_cfg.username.c_str(), path.c_str());
   WritePrivateProfileStringW(L"conexion", L"calendario", g_cfg.calendarUrl.c_str(), path.c_str());
   WritePrivateProfileStringW(L"conexion", L"demo", g_cfg.demoMode ? L"1" : L"0", path.c_str());
-  // Password intentionally not persisted in plain text for safety.
+  WritePrivateProfileStringW(L"conexion", L"recordar", g_cfg.rememberPassword ? L"1" : L"0",
+                             path.c_str());
+  // Password goes to Windows Credential Manager, never to settings.ini.
+  PersistPassword();
 }
 
 void LoadSettings() {
@@ -66,6 +80,13 @@ void LoadSettings() {
   g_cfg.calendarUrl = buf;
   GetPrivateProfileStringW(L"conexion", L"demo", L"1", buf, 1024, path.c_str());
   g_cfg.demoMode = (buf[0] == L'1');
+  GetPrivateProfileStringW(L"conexion", L"recordar", L"1", buf, 1024, path.c_str());
+  g_cfg.rememberPassword = (buf[0] == L'1');
+
+  g_cfg.password.clear();
+  if (g_cfg.rememberPassword && !g_cfg.demoMode && !g_cfg.username.empty()) {
+    LoadStoredPassword(g_cfg.serverUrl, g_cfg.username, g_cfg.password);
+  }
 }
 
 void SetStatus(const std::wstring& text) {
@@ -170,7 +191,8 @@ INT_PTR CALLBACK ConnectDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
       SetDlgItemTextW(hwnd, IDC_USER, g_cfg.username.c_str());
       SetDlgItemTextW(hwnd, IDC_PASS, g_cfg.password.c_str());
       CheckDlgButton(hwnd, IDC_DEMO, g_cfg.demoMode ? BST_CHECKED : BST_UNCHECKED);
-      // Accented labels (RC file is ASCII for MinGW windres)
+      CheckDlgButton(hwnd, IDC_REMEMBER_PASS,
+                     g_cfg.rememberPassword ? BST_CHECKED : BST_UNCHECKED);
       SetWindowTextW(hwnd, L"Conexión CalDAV");
       return TRUE;
     }
@@ -188,12 +210,17 @@ INT_PTR CALLBACK ConnectDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         g_cfg.username = buf;
         GetDlgItemTextW(hwnd, IDC_PASS, buf, 1024);
         g_cfg.password = buf;
+        SecureZeroMemory(buf, sizeof(buf));
         g_cfg.demoMode = IsDlgButtonChecked(hwnd, IDC_DEMO) == BST_CHECKED;
+        g_cfg.rememberPassword = IsDlgButtonChecked(hwnd, IDC_REMEMBER_PASS) == BST_CHECKED;
 
         if (g_cfg.demoMode) {
           g_demo = std::make_unique<DemoStore>();
           g_cfg.calendarUrl = L"demo://";
           g_connected = true;
+          // Demo does not need a stored password.
+          if (!g_cfg.username.empty())
+            DeleteStoredPassword(g_cfg.serverUrl, g_cfg.username);
           SaveSettings();
           EndDialog(hwnd, IDOK);
           return TRUE;
@@ -202,6 +229,15 @@ INT_PTR CALLBACK ConnectDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         if (g_cfg.serverUrl.empty() || g_cfg.username.empty()) {
           MessageBoxW(hwnd, L"Indique URL y usuario, o active modo demo.", L"Conexión",
                       MB_ICONINFORMATION);
+          return TRUE;
+        }
+        if (g_cfg.password.empty()) {
+          // Retry vault in case URL/user changed since last load.
+          LoadStoredPassword(g_cfg.serverUrl, g_cfg.username, g_cfg.password);
+        }
+        if (g_cfg.password.empty()) {
+          MessageBoxW(hwnd, L"Indique la contraseña (o active «Recordar contraseña» tras conectar).",
+                      L"Conexión", MB_ICONINFORMATION);
           return TRUE;
         }
 
@@ -221,6 +257,9 @@ INT_PTR CALLBACK ConnectDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
                            L"calendario (no solo la raíz del servidor) y pulse Actualizar.";
         if (!g_client.LastError().empty())
           msg += L"\n\n" + g_client.LastError();
+        if (g_cfg.rememberPassword)
+          msg += L"\n\nLa contraseña se guardó de forma segura en el Administrador de "
+                 L"credenciales de Windows.";
         MessageBoxW(hwnd, msg.c_str(), L"Conexión", MB_ICONINFORMATION);
         EndDialog(hwnd, IDOK);
         return TRUE;
@@ -640,8 +679,17 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
   ShowWindow(g_main, nCmdShow);
   UpdateWindow(g_main);
 
-  // Auto-open connection dialog on first run feel
-  PostMessageW(g_main, WM_COMMAND, IDC_BTN_CONNECT, 0);
+  // Reuse saved session when possible; otherwise open the connection dialog.
+  const bool canAutoDemo = g_cfg.demoMode;
+  const bool canAutoLive = !g_cfg.demoMode && !g_cfg.calendarUrl.empty() &&
+                           !g_cfg.username.empty() && !g_cfg.password.empty();
+  if (canAutoDemo || canAutoLive) {
+    g_connected = true;
+    if (canAutoDemo) g_demo = std::make_unique<DemoStore>();
+    PostMessageW(g_main, WM_COMMAND, IDC_BTN_REFRESH, 0);
+  } else {
+    PostMessageW(g_main, WM_COMMAND, IDC_BTN_CONNECT, 0);
+  }
 
   MSG msg;
   while (GetMessageW(&msg, nullptr, 0, 0)) {

@@ -29,6 +29,7 @@ struct ConnectionConfig {
   std::wstring password;
   std::wstring calendarUrl;
   bool demoMode = false;
+  bool rememberPassword = true;
 };
 
 struct ConnectResult {

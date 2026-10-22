@@ -1,25 +1,28 @@
 #include <windows.h>
 #include "resource.h"
 
+#pragma code_page(65001)
+
 IDI_APP ICON "app.ico"
 
 1 24 "app.manifest"
 
-IDD_CONNECT DIALOG 0, 0, 320, 150
+IDD_CONNECT DIALOG 0, 0, 320, 168
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "Conexion CalDAV"
+CAPTION "Conexión CalDAV"
 FONT 9, "MS Shell Dlg"
 BEGIN
     LTEXT           "URL del servidor:", -1, 12, 12, 90, 10
     EDITTEXT        IDC_URL, 110, 10, 196, 14, ES_AUTOHSCROLL
     LTEXT           "Usuario:", -1, 12, 32, 90, 10
     EDITTEXT        IDC_USER, 110, 30, 196, 14, ES_AUTOHSCROLL
-    LTEXT           "Contrasena:", -1, 12, 52, 90, 10
+    LTEXT           "Contraseña:", -1, 12, 52, 90, 10
     EDITTEXT        IDC_PASS, 110, 50, 196, 14, ES_PASSWORD | ES_AUTOHSCROLL
-    CONTROL         "Modo demo (sin servidor)", IDC_DEMO, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 110, 72, 160, 12
-    DEFPUSHBUTTON   "Conectar", IDC_CONNECT_OK, 170, 120, 60, 16
-    PUSHBUTTON      "Cancelar", IDC_CONNECT_CANCEL, 238, 120, 60, 16
-    LTEXT           "Ejemplo: https://caldav.ejemplo.com/calendars/usuario/", -1, 12, 94, 290, 10
+    CONTROL         "Recordar contraseña (seguro)", IDC_REMEMBER_PASS, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 110, 70, 196, 12
+    CONTROL         "Modo demo (sin servidor)", IDC_DEMO, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 110, 88, 160, 12
+    LTEXT           "Ejemplo: https://caldav.ejemplo.com/calendars/usuario/", -1, 12, 110, 290, 10
+    DEFPUSHBUTTON   "Conectar", IDC_CONNECT_OK, 170, 138, 60, 16
+    PUSHBUTTON      "Cancelar", IDC_CONNECT_CANCEL, 238, 138, 60, 16
 END
 
 IDD_EVENT DIALOG 0, 0, 360, 320
@@ -27,7 +30,7 @@ STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Evento"
 FONT 9, "MS Shell Dlg"
 BEGIN
-    LTEXT           "Titulo:", -1, 12, 12, 70, 10
+    LTEXT           "Título:", -1, 12, 12, 70, 10
     EDITTEXT        IDC_EV_TITLE, 90, 10, 256, 14, ES_AUTOHSCROLL
     LTEXT           "Inicio:", -1, 12, 34, 70, 10
     EDITTEXT        IDC_EV_START, 90, 32, 256, 14, ES_AUTOHSCROLL
@@ -35,12 +38,12 @@ BEGIN
     EDITTEXT        IDC_EV_END, 90, 54, 256, 14, ES_AUTOHSCROLL
     LTEXT           "Lugar:", -1, 12, 78, 70, 10
     EDITTEXT        IDC_EV_LOCATION, 90, 76, 256, 14, ES_AUTOHSCROLL
-    LTEXT           "Descripcion:", -1, 12, 100, 70, 10
+    LTEXT           "Descripción:", -1, 12, 100, 70, 10
     EDITTEXT        IDC_EV_DESC, 90, 98, 256, 40, ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL
-    CONTROL         "Todo el dia", IDC_EV_ALLDAY, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 90, 144, 100, 12
+    CONTROL         "Todo el día", IDC_EV_ALLDAY, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 90, 144, 100, 12
     LTEXT           "Notificaciones:", -1, 12, 164, 90, 10
     LISTBOX         IDC_EV_ALARMS, 12, 176, 250, 70, LBS_NOTIFY | WS_VSCROLL | WS_BORDER | WS_TABSTOP
-    PUSHBUTTON      "Anadir", IDC_EV_ALARM_ADD, 270, 176, 76, 16
+    PUSHBUTTON      "Añadir", IDC_EV_ALARM_ADD, 270, 176, 76, 16
     PUSHBUTTON      "Editar", IDC_EV_ALARM_EDIT, 270, 196, 76, 16
     PUSHBUTTON      "Eliminar", IDC_EV_ALARM_DEL, 270, 216, 76, 16
     LTEXT           "Formato fechas: AAAA-MM-DDTHH:MM", -1, 12, 254, 330, 10
@@ -50,7 +53,7 @@ END
 
 IDD_ALARM DIALOG 0, 0, 280, 120
 STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "Notificacion"
+CAPTION "Notificación"
 FONT 9, "MS Shell Dlg"
 BEGIN
     LTEXT           "Avisar:", -1, 12, 14, 50, 10

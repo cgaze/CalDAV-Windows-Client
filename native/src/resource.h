@@ -10,6 +10,7 @@
 #define IDC_DEMO                    1004
 #define IDC_CONNECT_OK              1005
 #define IDC_CONNECT_CANCEL          1006
+#define IDC_REMEMBER_PASS           1007
 
 #define IDC_EV_TITLE                1101
 #define IDC_EV_START                1102
