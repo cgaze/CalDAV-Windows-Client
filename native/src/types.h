@@ -23,6 +23,24 @@ struct CalendarEvent {
   std::vector<EventAlarm> alarms;
 };
 
+/** CalDAV VTODO task. */
+struct CalendarTask {
+  std::wstring uid;
+  std::wstring title;
+  std::wstring description;
+  std::wstring dueIso;       // optional due date/time (ISO local or …Z)
+  bool dueAllDay = false;
+  std::wstring status;       // NEEDS-ACTION | COMPLETED | IN-PROCESS | CANCELLED
+  int percentComplete = 0;   // 0–100
+  int priority = 0;          // 0=undefined, 1=highest … 9=lowest
+  std::wstring href;
+  std::wstring etag;
+
+  bool IsCompleted() const {
+    return status == L"COMPLETED" || percentComplete >= 100;
+  }
+};
+
 struct ConnectionConfig {
   std::wstring serverUrl;
   std::wstring username;

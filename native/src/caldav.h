@@ -14,6 +14,11 @@ class CalDavClient {
   void UpdateEvent(const ConnectionConfig& cfg, const CalendarEvent& input);
   void RemoveEvent(const ConnectionConfig& cfg, const CalendarEvent& ev);
 
+  std::vector<CalendarTask> ListTasks(const ConnectionConfig& cfg);
+  CalendarTask PutTask(const ConnectionConfig& cfg, const CalendarTask& input);
+  void UpdateTask(const ConnectionConfig& cfg, const CalendarTask& input);
+  void RemoveTask(const ConnectionConfig& cfg, const CalendarTask& task);
+
   std::wstring LastError() const { return lastError_; }
 
  private:

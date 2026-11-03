@@ -9,9 +9,9 @@ IDI_APP ICON "app.ico"
 1 24 "app.manifest"
 
 IDD_CONNECT DIALOG 0, 0, 320, 168
-STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Conexión CalDAV"
-FONT 9, "MS Shell Dlg"
+FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "URL del servidor:", -1, 12, 12, 90, 10
     EDITTEXT        IDC_URL, 110, 10, 196, 14, ES_AUTOHSCROLL
@@ -27,9 +27,9 @@ BEGIN
 END
 
 IDD_EVENT DIALOG 0, 0, 360, 320
-STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Evento"
-FONT 9, "MS Shell Dlg"
+FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "Título:", -1, 12, 12, 70, 10
     EDITTEXT        IDC_EV_TITLE, 90, 10, 256, 14, ES_AUTOHSCROLL
@@ -55,9 +55,9 @@ BEGIN
 END
 
 IDD_ALARM DIALOG 0, 0, 280, 120
-STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Notificación"
-FONT 9, "MS Shell Dlg"
+FONT 9, "Segoe UI"
 BEGIN
     LTEXT           "Avisar:", -1, 12, 14, 50, 10
     EDITTEXT        IDC_AL_AMOUNT, 70, 12, 50, 14, ES_NUMBER | ES_AUTOHSCROLL
@@ -71,9 +71,9 @@ BEGIN
 END
 
 IDD_OPTIONS DIALOG 0, 0, 320, 150
-STYLE DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Opciones"
-FONT 9, "MS Shell Dlg"
+FONT 9, "Segoe UI"
 BEGIN
     CONTROL         "Al cerrar, minimizar a la bandeja del sistema", IDC_OPT_CLOSE_TO_TRAY, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 12, 14, 296, 12
     LTEXT           "Con esta opción, la X oculta la ventana. Restaure o salga desde el icono de la bandeja.", -1, 12, 30, 296, 24
@@ -81,4 +81,25 @@ BEGIN
     LTEXT           "Muestra un aviso de Windows cuando llega la hora de una notificación del evento.", -1, 12, 76, 296, 24
     DEFPUSHBUTTON   "Aceptar", IDC_OPT_OK, 170, 120, 60, 16
     PUSHBUTTON      "Cancelar", IDC_OPT_CANCEL, 238, 120, 60, 16
+END
+
+IDD_TASK DIALOG 0, 0, 360, 220
+STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Tarea"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT           "Título:", -1, 12, 12, 70, 10
+    EDITTEXT        IDC_TASK_TITLE, 90, 10, 256, 14, ES_AUTOHSCROLL
+    LTEXT           "Descripción:", -1, 12, 34, 70, 10
+    EDITTEXT        IDC_TASK_DESC, 90, 32, 256, 40, ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL
+    LTEXT           "Vencimiento:", -1, 12, 82, 70, 10
+    CONTROL         "", IDC_TASK_DUE_DATE, "SysDateTimePick32", DTS_SHORTDATEFORMAT | WS_TABSTOP, 90, 78, 110, 15
+    CONTROL         "", IDC_TASK_DUE_TIME, "SysDateTimePick32", DTS_TIMEFORMAT | WS_TABSTOP, 208, 78, 90, 15
+    CONTROL         "Todo el día", IDC_TASK_ALLDAY, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 90, 100, 80, 12
+    CONTROL         "Sin fecha de vencimiento", IDC_TASK_NODUE, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 180, 100, 160, 12
+    LTEXT           "Prioridad:", -1, 12, 122, 70, 10
+    COMBOBOX        IDC_TASK_PRIORITY, 90, 120, 120, 100, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    CONTROL         "Completada", IDC_TASK_COMPLETED, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 90, 146, 100, 12
+    DEFPUSHBUTTON   "Guardar", IDC_TASK_OK, 210, 190, 60, 16
+    PUSHBUTTON      "Cancelar", IDC_TASK_CANCEL, 278, 190, 60, 16
 END

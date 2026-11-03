@@ -587,6 +587,66 @@ std::vector<CalendarEvent> ListViaPropfindGet(const ConnectionConfig& cfg) {
   return events;
 }
 
+std::vector<CalendarTask> ParseTodosFromMultistatus(const std::string& body,
+                                                    const std::wstring& calendarUrl) {
+  std::vector<CalendarTask> tasks;
+  for (const auto& resp : SplitResponses(body)) {
+    std::wstring href = ExtractTag(resp, "href");
+    std::wstring etag = ExtractTag(resp, "getetag");
+    std::string calData = ExtractTagUtf8(resp, "calendar-data");
+    if (calData.empty()) continue;
+    while (!calData.empty() && (calData.front() == ' ' || calData.front() == '\n' ||
+                                calData.front() == '\r' || calData.front() == '\t'))
+      calData.erase(calData.begin());
+    auto parsed = ParseIcalTodos(calData);
+    for (auto& t : parsed) {
+      t.href = JoinUrl(calendarUrl, href);
+      t.etag = etag;
+      tasks.push_back(std::move(t));
+    }
+  }
+  return tasks;
+}
+
+std::vector<CalendarTask> ListTodosViaPropfindGet(const ConnectionConfig& cfg) {
+  std::vector<CalendarTask> tasks;
+  const std::string propfind =
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+      "<d:propfind xmlns:d=\"DAV:\">"
+      "<d:prop><d:getetag/><d:getcontenttype/><d:resourcetype/></d:prop>"
+      "</d:propfind>";
+  auto list = HttpRequest(cfg.calendarUrl, L"PROPFIND", cfg.username, cfg.password, propfind,
+                          L"application/xml; charset=utf-8", L"1");
+  if (!HttpOk(list.status)) return tasks;
+
+  for (const auto& resp : SplitResponses(list.body)) {
+    std::wstring href = ExtractTag(resp, "href");
+    if (href.empty()) continue;
+    std::string lower = ToLowerAscii(resp);
+    if (lower.find("<d:collection") != std::string::npos ||
+        lower.find(":collection") != std::string::npos)
+      continue;
+    std::wstring full = JoinUrl(cfg.calendarUrl, href);
+    std::wstring fullLower = full;
+    for (auto& c : fullLower) c = towlower(c);
+    std::string ctype = ToLowerAscii(ExtractTagUtf8(resp, "getcontenttype"));
+    bool looksIcs = fullLower.find(L".ics") != std::wstring::npos ||
+                    ctype.find("text/calendar") != std::string::npos ||
+                    ctype.find("calendar") != std::string::npos;
+    if (!looksIcs) continue;
+
+    auto get = HttpRequest(full, L"GET", cfg.username, cfg.password, {}, L"");
+    if (!HttpOk(get.status) || get.body.empty()) continue;
+    auto parsed = ParseIcalTodos(get.body);
+    for (auto& t : parsed) {
+      t.href = full;
+      t.etag = ExtractTag(resp, "getetag");
+      tasks.push_back(std::move(t));
+    }
+  }
+  return tasks;
+}
+
 }  // namespace
 
 ConnectResult CalDavClient::Connect(const ConnectionConfig& cfg) {
@@ -834,6 +894,82 @@ void CalDavClient::RemoveEvent(const ConnectionConfig& cfg, const CalendarEvent&
                          ev.etag.empty() ? L"" : ev.etag);
   if (res.status < 200 || res.status >= 300) {
     lastError_ = L"Error al eliminar evento (HTTP " + std::to_wstring(res.status) + L").";
+    throw std::runtime_error(WideToUtf8(lastError_));
+  }
+}
+
+std::vector<CalendarTask> CalDavClient::ListTasks(const ConnectionConfig& cfg) {
+  std::vector<CalendarTask> tasks;
+  lastError_.clear();
+
+  const std::string report =
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+      "<c:calendar-query xmlns:d=\"DAV:\" xmlns:c=\"urn:ietf:params:xml:ns:caldav\">"
+      "<d:prop><d:getetag/><c:calendar-data/></d:prop>"
+      "<c:filter><c:comp-filter name=\"VCALENDAR\">"
+      "<c:comp-filter name=\"VTODO\"/>"
+      "</c:comp-filter></c:filter></c:calendar-query>";
+
+  auto res = HttpRequest(cfg.calendarUrl, L"REPORT", cfg.username, cfg.password, report,
+                         L"application/xml; charset=utf-8", L"1");
+  if (HttpOk(res.status)) {
+    tasks = ParseTodosFromMultistatus(res.body, cfg.calendarUrl);
+  }
+
+  if (tasks.empty()) {
+    tasks = ListTodosViaPropfindGet(cfg);
+    if (tasks.empty() && !HttpOk(res.status)) {
+      lastError_ = L"Error al listar tareas (REPORT HTTP " + std::to_wstring(res.status) +
+                   L"). URL: " + cfg.calendarUrl;
+    }
+  }
+
+  std::sort(tasks.begin(), tasks.end(), [](const CalendarTask& a, const CalendarTask& b) {
+    if (a.IsCompleted() != b.IsCompleted()) return !a.IsCompleted();
+    return a.dueIso < b.dueIso;
+  });
+  return tasks;
+}
+
+CalendarTask CalDavClient::PutTask(const ConnectionConfig& cfg, const CalendarTask& input) {
+  CalendarTask task = input;
+  if (task.uid.empty()) task.uid = NewUid();
+  std::wstring filename = task.uid;
+  for (auto& c : filename) {
+    if (!(iswalnum(c) || c == L'-' || c == L'_' || c == L'@' || c == L'.')) c = L'_';
+  }
+  filename += L".ics";
+  task.href = cfg.calendarUrl;
+  if (!task.href.empty() && task.href.back() != L'/') task.href += L'/';
+  task.href += filename;
+
+  std::string body = WideToUtf8(BuildIcalTodo(task));
+  auto res = HttpRequest(task.href, L"PUT", cfg.username, cfg.password, body,
+                         L"text/calendar; charset=utf-8");
+  if (res.status < 200 || res.status >= 300) {
+    lastError_ = L"Error al crear tarea (HTTP " + std::to_wstring(res.status) + L").";
+    throw std::runtime_error(WideToUtf8(lastError_));
+  }
+  task.etag = res.etag;
+  return task;
+}
+
+void CalDavClient::UpdateTask(const ConnectionConfig& cfg, const CalendarTask& input) {
+  std::string body = WideToUtf8(BuildIcalTodo(input));
+  auto res = HttpRequest(input.href, L"PUT", cfg.username, cfg.password, body,
+                         L"text/calendar; charset=utf-8", L"",
+                         input.etag.empty() ? L"*" : input.etag);
+  if (res.status < 200 || res.status >= 300) {
+    lastError_ = L"Error al actualizar tarea (HTTP " + std::to_wstring(res.status) + L").";
+    throw std::runtime_error(WideToUtf8(lastError_));
+  }
+}
+
+void CalDavClient::RemoveTask(const ConnectionConfig& cfg, const CalendarTask& task) {
+  auto res = HttpRequest(task.href, L"DELETE", cfg.username, cfg.password, {}, L"", L"",
+                         task.etag.empty() ? L"" : task.etag);
+  if (res.status < 200 || res.status >= 300) {
+    lastError_ = L"Error al eliminar tarea (HTTP " + std::to_wstring(res.status) + L").";
     throw std::runtime_error(WideToUtf8(lastError_));
   }
 }

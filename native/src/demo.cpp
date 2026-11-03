@@ -57,6 +57,34 @@ DemoStore::DemoStore() {
   c.href = L"demo://demo-3.ics";
 
   events_ = {a, b, c};
+
+  CalendarTask t1;
+  t1.uid = L"task-1@cliente-caldav";
+  t1.title = L"Preparar presentación";
+  t1.description = L"Diapositivas para la reunión de equipo.";
+  t1.dueIso = DaysFromNow(1, 9, 0);
+  t1.status = L"NEEDS-ACTION";
+  t1.priority = 1;
+  t1.href = L"demo://task-1.ics";
+
+  CalendarTask t2;
+  t2.uid = L"task-2@cliente-caldav";
+  t2.title = L"Revisar facturas";
+  t2.dueIso = DaysFromNow(2, 0, 0);
+  t2.dueAllDay = true;
+  t2.status = L"IN-PROCESS";
+  t2.percentComplete = 40;
+  t2.priority = 5;
+  t2.href = L"demo://task-2.ics";
+
+  CalendarTask t3;
+  t3.uid = L"task-3@cliente-caldav";
+  t3.title = L"Actualizar documentación";
+  t3.status = L"COMPLETED";
+  t3.percentComplete = 100;
+  t3.href = L"demo://task-3.ics";
+
+  tasks_ = {t1, t2, t3};
 }
 
 std::vector<CalendarEvent> DemoStore::List() const {
@@ -87,4 +115,36 @@ void DemoStore::Delete(const std::wstring& uid) {
   events_.erase(std::remove_if(events_.begin(), events_.end(),
                                [&](const CalendarEvent& e) { return e.uid == uid; }),
                 events_.end());
+}
+
+std::vector<CalendarTask> DemoStore::ListTasks() const {
+  auto copy = tasks_;
+  std::sort(copy.begin(), copy.end(), [](const CalendarTask& x, const CalendarTask& y) {
+    if (x.IsCompleted() != y.IsCompleted()) return !x.IsCompleted();
+    return x.dueIso < y.dueIso;
+  });
+  return copy;
+}
+
+CalendarTask DemoStore::CreateTask(const CalendarTask& input) {
+  CalendarTask t = input;
+  if (t.uid.empty()) t.uid = NewUid();
+  t.href = L"demo://" + t.uid + L".ics";
+  tasks_.push_back(t);
+  return t;
+}
+
+void DemoStore::UpdateTask(const CalendarTask& input) {
+  for (auto& t : tasks_) {
+    if (t.uid == input.uid) {
+      t = input;
+      return;
+    }
+  }
+}
+
+void DemoStore::DeleteTask(const std::wstring& uid) {
+  tasks_.erase(std::remove_if(tasks_.begin(), tasks_.end(),
+                              [&](const CalendarTask& t) { return t.uid == uid; }),
+               tasks_.end());
 }

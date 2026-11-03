@@ -1,6 +1,7 @@
 #include "ical.h"
 
 #include <cctype>
+#include <cwctype>
 #include <random>
 #include <sstream>
 #include <windows.h>
@@ -248,6 +249,45 @@ std::wstring BuildIcal(const CalendarEvent& ev) {
   return ss.str();
 }
 
+std::wstring BuildIcalTodo(const CalendarTask& task) {
+  SYSTEMTIME now{};
+  GetSystemTime(&now);
+  std::wstring stamp = std::to_wstring(now.wYear) + Pad2(now.wMonth) + Pad2(now.wDay) + L"T" +
+                       Pad2(now.wHour) + Pad2(now.wMinute) + Pad2(now.wSecond) + L"Z";
+  std::wstringstream ss;
+  ss << L"BEGIN:VCALENDAR\r\n"
+     << L"VERSION:2.0\r\n"
+     << L"PRODID:-//Cliente CalDAV Nativo//ES\r\n"
+     << L"CALSCALE:GREGORIAN\r\n"
+     << L"BEGIN:VTODO\r\n"
+     << L"UID:" << task.uid << L"\r\n"
+     << L"DTSTAMP:" << stamp << L"\r\n"
+     << L"SUMMARY:" << EscapeText(task.title) << L"\r\n";
+  if (!task.description.empty())
+    ss << L"DESCRIPTION:" << EscapeText(task.description) << L"\r\n";
+  if (!task.dueIso.empty()) {
+    std::wstring due = ToIcalUtc(task.dueIso, task.dueAllDay);
+    if (task.dueAllDay)
+      ss << L"DUE;VALUE=DATE:" << due << L"\r\n";
+    else
+      ss << L"DUE:" << due << L"\r\n";
+  }
+  std::wstring status = task.status.empty() ? L"NEEDS-ACTION" : task.status;
+  if (task.IsCompleted()) status = L"COMPLETED";
+  ss << L"STATUS:" << status << L"\r\n";
+  int pct = task.IsCompleted() ? 100 : task.percentComplete;
+  if (pct < 0) pct = 0;
+  if (pct > 100) pct = 100;
+  ss << L"PERCENT-COMPLETE:" << pct << L"\r\n";
+  if (task.priority > 0)
+    ss << L"PRIORITY:" << task.priority << L"\r\n";
+  if (task.IsCompleted())
+    ss << L"COMPLETED:" << stamp << L"\r\n";
+  ss << L"END:VTODO\r\n"
+     << L"END:VCALENDAR\r\n";
+  return ss.str();
+}
+
 static std::wstring ParseIcalDate(const std::string& rawIn, const std::string& params) {
   std::string raw = rawIn;
   // Trim
@@ -411,6 +451,101 @@ std::vector<CalendarEvent> ParseIcalEvents(const std::string& icsUtf8) {
   return events;
 }
 
+std::vector<CalendarTask> ParseIcalTodos(const std::string& icsUtf8) {
+  std::string text = icsUtf8;
+  std::string unfolded;
+  unfolded.reserve(text.size());
+  for (size_t i = 0; i < text.size(); ++i) {
+    if ((text[i] == '\r' || text[i] == '\n') && i + 1 < text.size()) {
+      size_t j = i;
+      if (text[j] == '\r' && j + 1 < text.size() && text[j + 1] == '\n') j += 2;
+      else if (text[j] == '\n' || text[j] == '\r') j += 1;
+      if (j < text.size() && (text[j] == ' ' || text[j] == '\t')) {
+        i = j;
+        continue;
+      }
+    }
+    unfolded.push_back(text[i] == '\r' ? '\n' : text[i]);
+  }
+
+  auto parseLine = [](const std::string& line, std::string& name, std::string& params,
+                      std::string& value) {
+    name.clear();
+    params.clear();
+    value.clear();
+    size_t colon = line.find(':');
+    if (colon == std::string::npos) return false;
+    std::string left = line.substr(0, colon);
+    value = line.substr(colon + 1);
+    size_t semi = left.find(';');
+    if (semi != std::string::npos) {
+      name = left.substr(0, semi);
+      params = left.substr(semi + 1);
+      for (auto& c : params) c = (char)toupper((unsigned char)c);
+    } else {
+      name = left;
+    }
+    for (auto& c : name) c = (char)toupper((unsigned char)c);
+    return true;
+  };
+
+  std::vector<CalendarTask> tasks;
+  size_t pos = 0;
+  while (true) {
+    size_t b = unfolded.find("BEGIN:VTODO", pos);
+    if (b == std::string::npos) break;
+    size_t e = unfolded.find("END:VTODO", b);
+    if (e == std::string::npos) break;
+    std::string block = unfolded.substr(b, e - b);
+    CalendarTask task;
+    task.status = L"NEEDS-ACTION";
+    std::string line;
+    std::stringstream ss(block);
+    while (std::getline(ss, line)) {
+      if (line.empty()) continue;
+      std::string name, params, value;
+      if (!parseLine(line, name, params, value)) continue;
+      if (name == "BEGIN" || name == "END") continue;
+      if (name == "UID")
+        task.uid = Utf8ToWide(value);
+      else if (name == "SUMMARY")
+        task.title = UnescapeText(Utf8ToWide(value));
+      else if (name == "DESCRIPTION")
+        task.description = UnescapeText(Utf8ToWide(value));
+      else if (name == "DUE") {
+        task.dueAllDay =
+            params.find("VALUE=DATE") != std::string::npos || value.size() == 8;
+        task.dueIso = ParseIcalDate(value, params);
+      } else if (name == "STATUS") {
+        task.status = Utf8ToWide(value);
+        for (auto& c : task.status) c = (wchar_t)towupper(c);
+      } else if (name == "PERCENT-COMPLETE") {
+        try {
+          task.percentComplete = std::stoi(value);
+        } catch (...) {
+        }
+      } else if (name == "PRIORITY") {
+        try {
+          task.priority = std::stoi(value);
+        } catch (...) {
+        }
+      } else if (name == "COMPLETED") {
+        task.status = L"COMPLETED";
+        if (task.percentComplete < 100) task.percentComplete = 100;
+      }
+    }
+    if (task.title.empty()) task.title = L"(Sin título)";
+    if (task.uid.empty()) task.uid = NewUid();
+    if (task.IsCompleted()) {
+      task.status = L"COMPLETED";
+      task.percentComplete = 100;
+    }
+    tasks.push_back(std::move(task));
+    pos = e + 9;
+  }
+  return tasks;
+}
+
 bool IsoToLocalSystemTime(const std::wstring& iso, SYSTEMTIME& stLocal, bool& hasTime) {
   SYSTEMTIME st{};
   if (!ParseIso(iso, st, hasTime)) return false;
@@ -449,4 +584,50 @@ std::wstring FormatDisplayDate(const std::wstring& iso, bool allDay) {
              st.wMinute);
   }
   return buf;
+}
+
+static bool LocalSystemTimeToUtcUll(const SYSTEMTIME& local, ULONGLONG& out) {
+  SYSTEMTIME utc{};
+  FILETIME ft{};
+  if (!TzSpecificLocalTimeToSystemTime(nullptr, &local, &utc)) return false;
+  if (!SystemTimeToFileTime(&utc, &ft)) return false;
+  ULARGE_INTEGER u{};
+  u.LowPart = ft.dwLowDateTime;
+  u.HighPart = ft.dwHighDateTime;
+  out = u.QuadPart;
+  return true;
+}
+
+bool IsEventBeforeToday(const CalendarEvent& ev) {
+  SYSTEMTIME now{};
+  GetLocalTime(&now);
+  SYSTEMTIME todayStart = now;
+  todayStart.wHour = 0;
+  todayStart.wMinute = 0;
+  todayStart.wSecond = 0;
+  todayStart.wMilliseconds = 0;
+
+  ULONGLONG todayU = 0;
+  if (!LocalSystemTimeToUtcUll(todayStart, todayU)) return false;
+
+  const std::wstring& ref = !ev.endIso.empty() ? ev.endIso : ev.startIso;
+  SYSTEMTIME endLocal{};
+  bool hasTime = false;
+  if (!IsoToLocalSystemTime(ref, endLocal, hasTime)) return false;
+
+  // All-day VALUE=DATE DTEND is exclusive (midnight of the day after the last day).
+  if (ev.allDay) {
+    endLocal.wHour = 0;
+    endLocal.wMinute = 0;
+    endLocal.wSecond = 0;
+    endLocal.wMilliseconds = 0;
+  }
+
+  ULONGLONG endU = 0;
+  if (!LocalSystemTimeToUtcUll(endLocal, endU)) return false;
+
+  if (ev.allDay) {
+    return endU <= todayU;
+  }
+  return endU < todayU;
 }

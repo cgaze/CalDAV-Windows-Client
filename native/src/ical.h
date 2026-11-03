@@ -8,7 +8,9 @@
 
 std::wstring ToIcalUtc(const std::wstring& iso, bool allDay = false);
 std::wstring BuildIcal(const CalendarEvent& ev);
+std::wstring BuildIcalTodo(const CalendarTask& task);
 std::vector<CalendarEvent> ParseIcalEvents(const std::string& icsUtf8);
+std::vector<CalendarTask> ParseIcalTodos(const std::string& icsUtf8);
 std::wstring Utf8ToWide(const std::string& s);
 std::string WideToUtf8(const std::wstring& s);
 std::wstring NewUid();
@@ -18,6 +20,8 @@ std::wstring FormatDisplayDate(const std::wstring& iso, bool allDay);
 bool IsoToLocalSystemTime(const std::wstring& iso, SYSTEMTIME& stLocal, bool& hasTime);
 /** Format a local SYSTEMTIME as YYYY-MM-DD or YYYY-MM-DDTHH:MM for event storage. */
 std::wstring LocalSystemTimeToIso(const SYSTEMTIME& st, bool allDay);
+/** True if the event ends before local midnight today (all-day DTEND treated as exclusive). */
+bool IsEventBeforeToday(const CalendarEvent& ev);
 
 /** Human-readable label, e.g. "15 min antes", "1 hora antes". */
 std::wstring FormatAlarmLabel(const EventAlarm& alarm);
