@@ -1,0 +1,14 @@
+---
+description: Work only locally; ignore Cursor Origin remote until further notice
+alwaysApply: true
+---
+
+# Local-only workflow
+
+Until the user explicitly says otherwise:
+
+- Ignore Cursor Origin (`origin.cursor.com`) completely.
+- Do not run `origin` CLI auth/update/clone/push, Origin MCP repo ops for sync/push, or `git push`/`git fetch`/`git pull` against Origin.
+- Do not create, update, merge, or clean Origin PRs/branches unless the user asks.
+- Commits stay local. Prefer local `main` and local file workflows only.
+- If a task would normally involve Origin, do the local equivalent and skip the remote step.
