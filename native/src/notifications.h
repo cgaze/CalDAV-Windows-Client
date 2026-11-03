@@ -27,7 +27,3 @@ class AlarmNotifier {
   std::unordered_set<std::wstring> fired_;
   static std::wstring MakeKey(const CalendarEvent& ev, const EventAlarm& alarm);
 };
-
-/** Visible on-screen toast (Win10/11 often suppress tray balloons). */
-void ShowDesktopToast(HINSTANCE inst, HWND owner, const std::wstring& title,
-                      const std::wstring& body);

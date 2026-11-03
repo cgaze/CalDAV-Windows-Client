@@ -6,14 +6,17 @@ native/build-mingw/
 *.obj
 *.pdb
 *.ilk
+*.exe.manifest
 
 # IDE / OS
 .vs/
 .vscode/
+.idea/
 *.user
 *.suo
 Thumbs.db
 .DS_Store
+Desktop.ini
 
 # Wine
 wine-prefix/
@@ -22,3 +25,18 @@ wine-prefix/
 node_modules/
 release/
 out/
+
+# Experimental / intermediate dist builds (keep only official release names)
+dist/ClienteCalDAV*.exe
+dist/*.exe.bak
+dist/*-ux*.exe
+dist/*-cal*.exe
+dist/*-tray*.exe
+dist/*-notify*.exe
+dist/*-layout*.exe
+dist/*-tareas*.exe
+dist/*-upcoming*.exe
+dist/*-align*.exe
+
+# Local helper scripts not for release
+scripts/_patch_auth.py

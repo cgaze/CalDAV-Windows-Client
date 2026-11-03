@@ -14,9 +14,11 @@
 #include "notifications.h"
 
 #include <windows.h>
+#include <windowsx.h>
 #include <commctrl.h>
 #include <shlobj.h>
 #include <shellapi.h>
+#include <uxtheme.h>
 #include <string>
 #include <vector>
 #include <memory>
@@ -26,6 +28,7 @@
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "uxtheme.lib")
 
 namespace {
 
@@ -44,6 +47,8 @@ HWND g_emptyHint = nullptr;
 HWND g_tooltips = nullptr;
 HFONT g_uiFont = nullptr;
 HFONT g_uiFontBold = nullptr;
+HFONT g_contentFont = nullptr;      // Shared by calendar + list (coherent, slightly larger)
+HFONT g_contentFontBold = nullptr;
 HACCEL g_accel = nullptr;
 std::wstring g_searchText;
 std::wstring g_selectedUid;
@@ -57,8 +62,8 @@ bool g_connected = false;
 bool g_showPastEvents = false;
 bool g_showCompletedTasks = false;
 bool g_showTasks = false;  // false = events view, true = tasks view
-bool g_dayFilterActive = false;
-SYSTEMTIME g_selectedDay{};
+SYSTEMTIME g_selectedDay{};  // calendar cursor; used to prefill «Nuevo evento»
+constexpr int kMaxVisibleEvents = 100;
 bool g_trayVisible = false;
 bool g_trayPinnedForNotify = false;
 bool g_exitRequested = false;
@@ -170,13 +175,11 @@ void SyncTrayForNotifications() {
 }
 
 void ShowBalloonNotification(const std::wstring& title, const std::wstring& body) {
-  // Visible toast — tray balloons are often suppressed on Windows 10/11.
-  ShowDesktopToast(g_inst, g_main, title, body);
-
+  // Only the Windows tray / Action Center balloon — no custom in-app toast.
   ShowTrayIcon(true);
   if (!g_trayVisible) return;
   g_nid.uFlags = NIF_INFO | NIF_MESSAGE | NIF_ICON | NIF_TIP;
-  g_nid.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+  g_nid.dwInfoFlags = NIIF_INFO;
   lstrcpynW(g_nid.szInfoTitle, title.c_str(), ARRAYSIZE(g_nid.szInfoTitle));
   lstrcpynW(g_nid.szInfo, body.c_str(), ARRAYSIZE(g_nid.szInfo));
   Shell_NotifyIconW(NIM_MODIFY, &g_nid);
@@ -185,12 +188,9 @@ void ShowBalloonNotification(const std::wstring& title, const std::wstring& body
 void CheckDueAlarms() {
   if (!g_cfg.systemNotifications || !g_connected || g_events.empty()) return;
   auto due = g_alarms.CollectDue(g_events);
-  // Stagger multiple toasts slightly via sequential show (each is independent HWND).
-  int offsetY = 0;
   for (const auto& d : due) {
     ShowBalloonNotification(d.title, d.body);
     g_alarms.MarkFired(d.key);
-    (void)offsetY;
   }
   if (!due.empty()) {
     g_alarms.SaveFired(FiredAlarmsPath());
@@ -202,9 +202,15 @@ void CheckDueAlarms() {
 }
 
 void RestoreFromTray() {
-  ShowWindow(g_main, SW_SHOW);
-  ShowWindow(g_main, SW_RESTORE);
+  if (!g_main) return;
+  if (IsIconic(g_main)) {
+    ShowWindow(g_main, SW_RESTORE);
+  } else {
+    ShowWindow(g_main, SW_SHOW);
+  }
   SetForegroundWindow(g_main);
+  // Bring to front even if Windows blocks focus steals from tray clicks.
+  BringWindowToTop(g_main);
   if (!g_cfg.systemNotifications) {
     HideTrayIcon();
   } else {
@@ -218,9 +224,13 @@ void RequestExit() {
   if (g_main) DestroyWindow(g_main);
 }
 
-void ShowTrayMenu() {
+void ShowTrayMenu(const POINT* fromMsg = nullptr) {
   POINT pt{};
-  GetCursorPos(&pt);
+  if (fromMsg && (fromMsg->x != 0 || fromMsg->y != 0)) {
+    pt = *fromMsg;
+  } else {
+    GetCursorPos(&pt);
+  }
   HMENU menu = CreatePopupMenu();
   AppendMenuW(menu, MF_STRING, IDM_TRAY_RESTORE, L"Restaurar");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -228,6 +238,7 @@ void ShowTrayMenu() {
   SetForegroundWindow(g_main);
   TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, 0, g_main, nullptr);
   DestroyMenu(menu);
+  // Required so the menu dismisses correctly when clicking elsewhere.
   PostMessageW(g_main, WM_NULL, 0, 0);
 }
 
@@ -325,8 +336,6 @@ void UpdateEmptyHint(int visibleCount) {
   } else if (g_showTasks) {
     tip = g_showCompletedTasks ? L"No hay tareas."
                                : L"No hay tareas pendientes. Pulse «Nueva tarea» o «Ver hechas».";
-  } else if (g_dayFilterActive) {
-    tip = L"No hay eventos este día. Pulse «Nuevo evento» o «Ver todos».";
   } else {
     tip = L"No hay próximos eventos. Pulse «Nuevo evento» o «Ver pasados».";
   }
@@ -339,11 +348,8 @@ void UpdateListHeader(int visibleCount = -1) {
   std::wstring text;
   if (g_showTasks) {
     text = g_showCompletedTasks ? L"Tareas (incl. completadas)" : L"Tareas pendientes";
-  } else if (g_dayFilterActive) {
-    text = L"Eventos · ";
-    text += FriendlyDayCaption(g_selectedDay);
   } else {
-    text = g_showPastEvents ? L"Todos los eventos" : L"Próximos eventos";
+    text = g_showPastEvents ? L"Eventos (incl. pasados)" : L"Próximos eventos";
   }
   if (!g_searchText.empty()) text += L" · filtrado";
   if (visibleCount >= 0) {
@@ -355,6 +361,16 @@ void UpdateListHeader(int visibleCount = -1) {
       text += visibleCount == 1 ? L" evento" : L" eventos";
   }
   SetWindowTextW(g_listHeader, text.c_str());
+
+  if (HWND sub = g_main ? GetDlgItem(g_main, IDC_CAL_SUBTITLE) : nullptr) {
+    if (g_showTasks) {
+      SetWindowTextW(sub, L"");
+    } else {
+      std::wstring subText = L"Seleccionado: ";
+      subText += FriendlyDayCaption(g_selectedDay);
+      SetWindowTextW(sub, subText.c_str());
+    }
+  }
 }
 
 void UpdateActionButtons() {
@@ -403,7 +419,7 @@ void UpdateModeButtons() {
     if (today) ShowWindow(today, SW_SHOW);
     if (prev) ShowWindow(prev, SW_SHOW);
     if (next) ShowWindow(next, SW_SHOW);
-    if (clearDay) ShowWindow(clearDay, g_dayFilterActive ? SW_SHOW : SW_HIDE);
+    if (clearDay) ShowWindow(clearDay, SW_HIDE);
   }
   UpdateWindowChrome();
   UpdateActionButtons();
@@ -658,18 +674,19 @@ void RefreshList() {
     return;
   }
 
+  int truncated = 0;
   for (int i = 0; i < (int)g_events.size(); ++i) {
     const auto& ev = g_events[i];
-    if (g_dayFilterActive) {
-      if (!EventOverlapsLocalDay(ev, g_selectedDay)) continue;
-    } else {
-      const bool past = IsEventBeforeToday(ev);
-      if (past && !g_showPastEvents) {
-        ++hidden;
-        continue;
-      }
+    const bool past = IsEventBeforeToday(ev);
+    if (past && !g_showPastEvents) {
+      ++hidden;
+      continue;
     }
     if (!MatchesSearch(ev.title + L" " + ev.location + L" " + ev.description)) continue;
+    if (visible >= kMaxVisibleEvents) {
+      ++truncated;
+      continue;
+    }
     LVITEMW item{};
     item.mask = LVIF_TEXT | LVIF_PARAM;
     item.iItem = row;
@@ -695,14 +712,13 @@ void RefreshList() {
   UpdateActionButtons();
   if (g_connected) {
     std::wstring msg = std::to_wstring(visible) + L" eventos";
-    if (g_dayFilterActive) {
-      msg += L" · ";
-      msg += FriendlyDayCaption(g_selectedDay);
-    } else if (!g_showPastEvents && hidden > 0) {
+    if (truncated > 0)
+      msg += L" (límite " + std::to_wstring(kMaxVisibleEvents) + L", +" +
+             std::to_wstring(truncated) + L" no mostrados)";
+    else if (!g_showPastEvents && hidden > 0)
       msg += L" (ocultos " + std::to_wstring(hidden) + L" pasados)";
-    } else if (g_showPastEvents) {
+    else if (g_showPastEvents)
       msg += L" (incl. pasados)";
-    }
     if (!g_searchText.empty()) msg += L" · búsqueda activa";
     SetStatus(msg);
   }
@@ -826,11 +842,15 @@ void SwitchView(bool tasks) {
   RefreshList();
 }
 
-void ClearDayFilter() {
-  g_dayFilterActive = false;
-  UpdateModeButtons();
-  Layout(g_main);
+void ClearSearchFilter() {
+  if (g_searchEdit) SetWindowTextW(g_searchEdit, L"");
+  g_searchText.clear();
   RefreshList();
+}
+
+void UpdateCalendarSelectionChrome() {
+  const int n = g_list ? ListView_GetItemCount(g_list) : -1;
+  UpdateListHeader(n);
 }
 
 void GoToToday() {
@@ -838,20 +858,14 @@ void GoToToday() {
   GetLocalTime(&st);
   st.wHour = st.wMinute = st.wSecond = st.wMilliseconds = 0;
   g_selectedDay = st;
-  g_dayFilterActive = true;
   if (g_monthcal) MonthCal_SetCurSel(g_monthcal, &g_selectedDay);
-  UpdateModeButtons();
-  Layout(g_main);
-  RefreshList();
+  UpdateCalendarSelectionChrome();
 }
 
 void ShiftSelectedDay(int deltaDays) {
   g_selectedDay = AddLocalDays(g_selectedDay, deltaDays);
-  g_dayFilterActive = true;
   if (g_monthcal) MonthCal_SetCurSel(g_monthcal, &g_selectedDay);
-  UpdateModeButtons();
-  Layout(g_main);
-  RefreshList();
+  UpdateCalendarSelectionChrome();
 }
 
 void OnCalendarDaySelected() {
@@ -860,10 +874,8 @@ void OnCalendarDaySelected() {
   if (!MonthCal_GetCurSel(g_monthcal, &st)) return;
   st.wHour = st.wMinute = st.wSecond = st.wMilliseconds = 0;
   g_selectedDay = st;
-  g_dayFilterActive = true;
-  UpdateModeButtons();
-  Layout(g_main);
-  RefreshList();
+  // Selection only prefills «Nuevo evento»; the list keeps all upcoming events.
+  UpdateCalendarSelectionChrome();
 }
 
 void SyncConnectDemoFields(HWND hwnd) {
@@ -985,6 +997,19 @@ INT_PTR CALLBACK ConnectDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
           MessageBoxW(hwnd, L"Indique URL y usuario, o active modo demo.", L"Conexión",
                       MB_ICONINFORMATION);
           return TRUE;
+        }
+        // Basic Auth over plain HTTP is equivalent to sending the password in cleartext.
+        {
+          std::wstring urlLower = g_cfg.serverUrl;
+          CharLowerBuffW(urlLower.data(), (DWORD)urlLower.size());
+          if (urlLower.rfind(L"http://", 0) == 0) {
+            const int ans = MessageBoxW(
+                hwnd,
+                L"La URL usa HTTP (sin cifrado). La contraseña viajaría en claro por la red.\n\n"
+                L"¿Continuar de todos modos? Se recomienda HTTPS.",
+                L"Conexión insegura", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2);
+            if (ans != IDYES) return TRUE;
+          }
         }
         if (g_cfg.password.empty()) {
           // Retry vault in case URL/user changed since last load.
@@ -1420,11 +1445,9 @@ void DoNew() {
   ev.title = L"Nuevo evento";
   SYSTEMTIME st{};
   GetLocalTime(&st);
-  // Prefer the calendar day filter so "Nuevo" creates on the selected day.
+  // Prefill with the day selected in the month calendar.
   const int hour = (st.wHour + 1) % 24;
-  if (g_dayFilterActive) {
-    st = g_selectedDay;
-  }
+  st = g_selectedDay;
   wchar_t buf[40];
   swprintf(buf, 40, L"%04d-%02d-%02dT%02d:00", st.wYear, st.wMonth, st.wDay, hour);
   ev.startIso = buf;
@@ -1622,27 +1645,9 @@ void Layout(HWND hwnd) {
   const int yContent = y2 + btnH + pad;
   const int contentH = rc.bottom - yContent - statusH - pad;
   const int metaH = headerH + gap + searchH;
-  const int listTop = yContent + metaH + 4;
-  const int listH = contentH - metaH - 4;
-
-  auto placeListMeta = [&](int left, int width) {
-    if (width < 80) width = 80;
-    if (g_listHeader) {
-      ShowWindow(g_listHeader, SW_SHOW);
-      MoveWindow(g_listHeader, left, yContent, width, headerH, TRUE);
-    }
-    HWND searchLabel = GetDlgItem(hwnd, IDC_SEARCH_LABEL);
-    const int searchY = yContent + headerH + 2;
-    const int labelW = 58;
-    if (searchLabel) {
-      ShowWindow(searchLabel, SW_SHOW);
-      MoveWindow(searchLabel, left, searchY + 2, labelW, searchH - 2, TRUE);
-    }
-    if (g_searchEdit) {
-      ShowWindow(g_searchEdit, SW_SHOW);
-      MoveWindow(g_searchEdit, left + labelW + 4, searchY, width - labelW - 4, searchH, TRUE);
-    }
-  };
+  // Calendar grid and event list share the same top edge.
+  const int paneTop = yContent + metaH + 4;
+  const int paneH = contentH - metaH - 4;
 
   auto placeEmptyOverList = [&](int left, int top, int width, int height) {
     if (!g_emptyHint) return;
@@ -1653,67 +1658,101 @@ void Layout(HWND hwnd) {
 
   if (g_showTasks) {
     if (g_monthcal) ShowWindow(g_monthcal, SW_HIDE);
-    for (int id : {IDC_BTN_TODAY, IDC_BTN_CLEAR_DAY, IDC_BTN_PREV_DAY, IDC_BTN_NEXT_DAY}) {
+    for (int id : {IDC_BTN_TODAY, IDC_BTN_CLEAR_DAY, IDC_BTN_PREV_DAY, IDC_BTN_NEXT_DAY, IDC_CAL_HEADER,
+                   IDC_CAL_SUBTITLE}) {
       if (HWND h = GetDlgItem(hwnd, id)) ShowWindow(h, SW_HIDE);
     }
-    placeListMeta(pad, rc.right - 2 * pad);
-    if (g_list) MoveWindow(g_list, pad, listTop, rc.right - 2 * pad, listH > 40 ? listH : 40, TRUE);
-    placeEmptyOverList(pad, listTop, rc.right - 2 * pad, listH);
+    if (g_listHeader) {
+      ShowWindow(g_listHeader, SW_SHOW);
+      MoveWindow(g_listHeader, pad, yContent, rc.right - 2 * pad, headerH, TRUE);
+    }
+    HWND searchLabel = GetDlgItem(hwnd, IDC_SEARCH_LABEL);
+    const int searchY = yContent + headerH + 2;
+    const int labelW = 58;
+    if (searchLabel) {
+      ShowWindow(searchLabel, SW_SHOW);
+      MoveWindow(searchLabel, pad, searchY + 2, labelW, searchH - 2, TRUE);
+    }
+    if (g_searchEdit) {
+      ShowWindow(g_searchEdit, SW_SHOW);
+      MoveWindow(g_searchEdit, pad + labelW + 4, searchY, rc.right - 2 * pad - labelW - 4, searchH,
+                 TRUE);
+    }
+    if (g_list) MoveWindow(g_list, pad, paneTop, rc.right - 2 * pad, paneH > 40 ? paneH : 40, TRUE);
+    placeEmptyOverList(pad, paneTop, rc.right - 2 * pad, paneH);
   } else {
-    const int calW = 268;
-    int usedCalW = calW;
-    if (g_monthcal) {
-      ShowWindow(g_monthcal, SW_SHOW);
-      RECT ideal{0, 0, calW, contentH};
-      MonthCal_GetMinReqRect(g_monthcal, &ideal);
-      int w = ideal.right - ideal.left;
-      int h = ideal.bottom - ideal.top;
-      if (w < 230) w = 230;
-      if (w > calW) w = calW;
-      const int calBtns = calBtnH * 2 + gap * 2;
-      if (h > contentH - calBtns) h = contentH - calBtns;
-      if (h < 160) h = (contentH - calBtns > 160) ? 160 : (contentH - calBtns);
-      MoveWindow(g_monthcal, pad, yContent, w, h, TRUE);
-      usedCalW = w;
+    int usedCalW = 280;
+    RECT ideal{};
+    if (g_monthcal) MonthCal_GetMinReqRect(g_monthcal, &ideal);
+    int calW = ideal.right - ideal.left;
+    int calH = ideal.bottom - ideal.top;
+    if (calW < 1) calW = 280;
+    if (calH < 1) calH = 220;
+    usedCalW = calW;
 
-      HWND prev = GetDlgItem(hwnd, IDC_BTN_PREV_DAY);
-      HWND today = GetDlgItem(hwnd, IDC_BTN_TODAY);
-      HWND next = GetDlgItem(hwnd, IDC_BTN_NEXT_DAY);
-      HWND clearDay = GetDlgItem(hwnd, IDC_BTN_CLEAR_DAY);
-      int by = yContent + h + gap;
-      int bx = pad;
-      const int navW = (w - 2 * gap) / 3;
-      if (prev) {
-        ShowWindow(prev, SW_SHOW);
-        MoveWindow(prev, bx, by, navW, calBtnH, TRUE);
-        bx += navW + gap;
-      }
-      if (today) {
-        ShowWindow(today, SW_SHOW);
-        MoveWindow(today, bx, by, navW, calBtnH, TRUE);
-        bx += navW + gap;
-      }
-      if (next) {
-        ShowWindow(next, SW_SHOW);
-        MoveWindow(next, bx, by, w - (bx - pad), calBtnH, TRUE);
-      }
-      by += calBtnH + gap;
-      if (clearDay) {
-        if (g_dayFilterActive) {
-          ShowWindow(clearDay, SW_SHOW);
-          MoveWindow(clearDay, pad, by, w, calBtnH, TRUE);
-        } else {
-          ShowWindow(clearDay, SW_HIDE);
-        }
-      }
+    const int listLeft = pad + usedCalW + gap + 8;
+    const int listW = rc.right - listLeft - pad;
+
+    // Matching meta rows: titles on one line, subtitle/search on the next.
+    if (HWND calHdr = GetDlgItem(hwnd, IDC_CAL_HEADER)) {
+      ShowWindow(calHdr, SW_SHOW);
+      MoveWindow(calHdr, pad, yContent, usedCalW, headerH, TRUE);
+    }
+    if (g_listHeader) {
+      ShowWindow(g_listHeader, SW_SHOW);
+      MoveWindow(g_listHeader, listLeft, yContent, listW > 40 ? listW : 40, headerH, TRUE);
+    }
+    const int subY = yContent + headerH + 2;
+    if (HWND calSub = GetDlgItem(hwnd, IDC_CAL_SUBTITLE)) {
+      ShowWindow(calSub, SW_SHOW);
+      MoveWindow(calSub, pad, subY + 2, usedCalW, searchH - 2, TRUE);
+    }
+    HWND searchLabel = GetDlgItem(hwnd, IDC_SEARCH_LABEL);
+    const int labelW = 58;
+    if (searchLabel) {
+      ShowWindow(searchLabel, SW_SHOW);
+      MoveWindow(searchLabel, listLeft, subY + 2, labelW, searchH - 2, TRUE);
+    }
+    if (g_searchEdit) {
+      ShowWindow(g_searchEdit, SW_SHOW);
+      MoveWindow(g_searchEdit, listLeft + labelW + 4, subY,
+                 (listW > labelW + 4 ? listW - labelW - 4 : 40), searchH, TRUE);
     }
 
-    const int listLeft = pad + usedCalW + gap + 4;
-    const int listW = rc.right - listLeft - pad;
-    placeListMeta(listLeft, listW);
+    // Calendar and list top-aligned.
+    const int calBtns = calBtnH + gap;
+    int h = calH;
+    if (h + calBtns > paneH && paneH > calBtns + 80) h = paneH - calBtns;
+    if (g_monthcal) {
+      ShowWindow(g_monthcal, SW_SHOW);
+      MoveWindow(g_monthcal, pad, paneTop, calW, h, TRUE);
+    }
+
+    HWND prev = GetDlgItem(hwnd, IDC_BTN_PREV_DAY);
+    HWND today = GetDlgItem(hwnd, IDC_BTN_TODAY);
+    HWND next = GetDlgItem(hwnd, IDC_BTN_NEXT_DAY);
+    if (HWND clearDay = GetDlgItem(hwnd, IDC_BTN_CLEAR_DAY)) ShowWindow(clearDay, SW_HIDE);
+    int by = paneTop + h + gap;
+    int bx = pad;
+    const int navW = (calW - 2 * gap) / 3;
+    if (prev) {
+      ShowWindow(prev, SW_SHOW);
+      MoveWindow(prev, bx, by, navW, calBtnH, TRUE);
+      bx += navW + gap;
+    }
+    if (today) {
+      ShowWindow(today, SW_SHOW);
+      MoveWindow(today, bx, by, navW, calBtnH, TRUE);
+      bx += navW + gap;
+    }
+    if (next) {
+      ShowWindow(next, SW_SHOW);
+      MoveWindow(next, bx, by, calW - (bx - pad), calBtnH, TRUE);
+    }
+
     if (g_list)
-      MoveWindow(g_list, listLeft, listTop, listW > 40 ? listW : 40, listH > 40 ? listH : 40, TRUE);
-    placeEmptyOverList(listLeft, listTop, listW, listH);
+      MoveWindow(g_list, listLeft, paneTop, listW > 40 ? listW : 40, paneH > 40 ? paneH : 40, TRUE);
+    placeEmptyOverList(listLeft, paneTop, listW, paneH);
     UpdateMonthCalDayState();
   }
 
@@ -1759,13 +1798,20 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_ETCHEDHORZ, 0, 0, 0, 0, hwnd,
                     (HMENU)(INT_PTR)IDC_TOOL_SEP, g_inst, nullptr);
 
+      // MCS_NOTODAY hides the "Hoy · fecha" footer; MCS_NOTODAYCIRCLE removes today's circle.
       g_monthcal = CreateWindowExW(0, MONTHCAL_CLASSW, L"",
-                                   WS_CHILD | WS_VISIBLE | WS_BORDER | MCS_DAYSTATE, 0, 0, 0, 0,
-                                   hwnd, (HMENU)(INT_PTR)IDC_MONTHCAL, g_inst, nullptr);
+                                   WS_CHILD | WS_VISIBLE | WS_BORDER | MCS_DAYSTATE | MCS_NOTODAY |
+                                       MCS_NOTODAYCIRCLE,
+                                   0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)IDC_MONTHCAL, g_inst, nullptr);
       GetLocalTime(&g_selectedDay);
       g_selectedDay.wHour = g_selectedDay.wMinute = g_selectedDay.wSecond =
           g_selectedDay.wMilliseconds = 0;
       if (g_monthcal) MonthCal_SetCurSel(g_monthcal, &g_selectedDay);
+
+      CreateWindowW(L"STATIC", L"Calendario", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, 0, 0, 0,
+                    0, hwnd, (HMENU)(INT_PTR)IDC_CAL_HEADER, g_inst, nullptr);
+      CreateWindowW(L"STATIC", L"Seleccionado: Hoy", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, 0,
+                    0, 0, 0, hwnd, (HMENU)(INT_PTR)IDC_CAL_SUBTITLE, g_inst, nullptr);
 
       g_listHeader =
           CreateWindowW(L"STATIC", L"Próximos eventos", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
@@ -1805,14 +1851,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         AddButtonTooltip(GetDlgItem(hwnd, IDC_BTN_NEW), L"Crear (Ctrl+N)");
         AddButtonTooltip(GetDlgItem(hwnd, IDC_BTN_EDIT), L"Editar selección (Entrar)");
         AddButtonTooltip(GetDlgItem(hwnd, IDC_BTN_DELETE), L"Eliminar selección (Supr)");
-        AddButtonTooltip(GetDlgItem(hwnd, IDC_BTN_TODAY), L"Ir a hoy y filtrar el día");
+        AddButtonTooltip(GetDlgItem(hwnd, IDC_BTN_TODAY),
+                         L"Ir a hoy (fecha de nuevos eventos)");
         AddButtonTooltip(GetDlgItem(hwnd, IDC_BTN_PREV_DAY), L"Día anterior");
         AddButtonTooltip(GetDlgItem(hwnd, IDC_BTN_NEXT_DAY), L"Día siguiente");
-        AddButtonTooltip(GetDlgItem(hwnd, IDC_BTN_CLEAR_DAY),
-                         L"Quitar filtro del día (Esc)");
         AddButtonTooltip(GetDlgItem(hwnd, IDC_BTN_PAST),
                          L"Mostrar u ocultar elementos pasados o completados");
-        AddButtonTooltip(g_searchEdit, L"Filtrar la lista por texto");
+        AddButtonTooltip(g_searchEdit, L"Filtrar la lista por texto (Esc limpia)");
       }
 
       NONCLIENTMETRICSW ncm{sizeof(ncm)};
@@ -1821,6 +1866,23 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       LOGFONTW lfBold = ncm.lfMessageFont;
       lfBold.lfWeight = FW_SEMIBOLD;
       g_uiFontBold = CreateFontIndirectW(&lfBold);
+      // Content pane (calendar + list) shares one size so they stay visually coherent.
+      // MonthCal needs themes off to honor WM_SETFONT; ~12 pt keeps it readable without
+      // dwarfing the rest of the UI.
+      {
+        HDC screen = GetDC(nullptr);
+        const int dpi = screen ? GetDeviceCaps(screen, LOGPIXELSY) : 96;
+        if (screen) ReleaseDC(nullptr, screen);
+        const int px = -MulDiv(12, dpi, 72);
+        g_contentFont =
+            CreateFontW(px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                        DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+        g_contentFontBold =
+            CreateFontW(px, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                        OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                        DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+      }
       EnumChildWindows(
           hwnd,
           [](HWND child, LPARAM lp) -> BOOL {
@@ -1828,8 +1890,21 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return TRUE;
           },
           (LPARAM)g_uiFont);
-      if (g_listHeader && g_uiFontBold)
-        SendMessageW(g_listHeader, WM_SETFONT, (WPARAM)g_uiFontBold, TRUE);
+      auto setContentFont = [](HWND h, HFONT font) {
+        if (h && font) SendMessageW(h, WM_SETFONT, (WPARAM)font, TRUE);
+      };
+      setContentFont(g_list, g_contentFont);
+      setContentFont(g_searchEdit, g_contentFont);
+      setContentFont(GetDlgItem(hwnd, IDC_SEARCH_LABEL), g_contentFont);
+      setContentFont(g_emptyHint, g_contentFont);
+      setContentFont(GetDlgItem(hwnd, IDC_CAL_SUBTITLE), g_contentFont);
+      setContentFont(g_listHeader, g_contentFontBold);
+      setContentFont(GetDlgItem(hwnd, IDC_CAL_HEADER), g_contentFontBold);
+      if (g_monthcal && g_contentFont) {
+        SetWindowTheme(g_monthcal, L"", L"");
+        SendMessageW(g_monthcal, WM_SETFONT, (WPARAM)g_contentFont, TRUE);
+        InvalidateRect(g_monthcal, nullptr, TRUE);
+      }
 
       CheckDlgButton(hwnd, IDC_BTN_EVENTS, BST_CHECKED);
       UpdateModeButtons();
@@ -1897,7 +1972,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
           TogglePastEvents();
           break;
         case IDC_BTN_CLEAR_DAY:
-          ClearDayFilter();
+          ClearSearchFilter();
           break;
         case IDC_BTN_TODAY:
         case IDM_CTX_TODAY:
@@ -1994,13 +2069,25 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       break;
     }
     case WM_TRAYICON: {
-      if (lParam == WM_LBUTTONDBLCLK || lParam == WM_LBUTTONUP) {
-        RestoreFromTray();
-        return 0;
-      }
-      if (lParam == WM_RBUTTONUP || lParam == WM_CONTEXTMENU) {
-        ShowTrayMenu();
-        return 0;
+      // With NOTIFYICON_VERSION_4, the event is in LOWORD(lParam) and cursor
+      // position is in wParam. Legacy mode still puts the message in lParam;
+      // LOWORD covers both when HIWORD is 0.
+      const UINT event = LOWORD(lParam);
+      const POINT pt{GET_X_LPARAM(wParam), GET_Y_LPARAM(wParam)};
+      switch (event) {
+        case NIN_SELECT:
+        case NIN_KEYSELECT:
+        case WM_LBUTTONUP:
+        case WM_LBUTTONDBLCLK:
+          RestoreFromTray();
+          return 0;
+        case WM_CONTEXTMENU:
+        case WM_RBUTTONUP:
+        case WM_RBUTTONDOWN:
+          ShowTrayMenu(&pt);
+          return 0;
+        default:
+          break;
       }
       return 0;
     }
@@ -2024,6 +2111,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       if (g_uiFontBold) {
         DeleteObject(g_uiFontBold);
         g_uiFontBold = nullptr;
+      }
+      if (g_contentFont) {
+        DeleteObject(g_contentFont);
+        g_contentFont = nullptr;
+      }
+      if (g_contentFontBold) {
+        DeleteObject(g_contentFontBold);
+        g_contentFontBold = nullptr;
       }
       PostQuitMessage(0);
       return 0;

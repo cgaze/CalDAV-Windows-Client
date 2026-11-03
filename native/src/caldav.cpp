@@ -41,6 +41,34 @@ bool ParseUrl(const std::wstring& url, UrlParts& out) {
   return true;
 }
 
+bool EqualHostInsensitive(const std::wstring& a, const std::wstring& b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (towlower(a[i]) != towlower(b[i])) return false;
+  }
+  return true;
+}
+
+bool SameOrigin(const UrlParts& a, const UrlParts& b) {
+  return a.https == b.https && a.port == b.port && EqualHostInsensitive(a.host, b.host);
+}
+
+/** Refuse to send Basic Auth to a host/scheme other than the configured calendar. */
+bool UrlAllowedForCredentials(const std::wstring& originUrl, const std::wstring& targetUrl,
+                              std::wstring& errorOut) {
+  UrlParts origin{}, target{};
+  if (!ParseUrl(originUrl, origin) || !ParseUrl(targetUrl, target)) {
+    errorOut = L"URL inválida.";
+    return false;
+  }
+  if (!SameOrigin(origin, target)) {
+    errorOut =
+        L"Se rechazó una URL del servidor fuera del host configurado (protección de credenciales).";
+    return false;
+  }
+  return true;
+}
+
 std::string BasicAuthHeader(const std::wstring& user, const std::wstring& pass) {
   std::string creds = WideToUtf8(user) + ":" + WideToUtf8(pass);
   static const char* b64 =
@@ -57,6 +85,7 @@ std::string BasicAuthHeader(const std::wstring& user, const std::wstring& pass) 
     enc.push_back(i + 1 < len ? b64[(n >> 6) & 63] : '=');
     enc.push_back(i + 2 < len ? b64[n & 63] : '=');
   }
+  SecureZeroMemory(creds.data(), creds.size());
   return "Authorization: Basic " + enc + "\r\n";
 }
 
@@ -161,7 +190,12 @@ std::wstring EnsureSlash(std::wstring u) {
 }
 
 std::wstring JoinUrl(const std::wstring& base, const std::wstring& rel) {
-  if (rel.find(L"http://") == 0 || rel.find(L"https://") == 0) return rel;
+  // Absolute href: only accept if same origin as base (blocks credential exfiltration).
+  if (rel.find(L"http://") == 0 || rel.find(L"https://") == 0) {
+    std::wstring err;
+    if (!UrlAllowedForCredentials(base, rel, err)) return {};
+    return rel;
+  }
   if (!rel.empty() && rel[0] == L'/') {
     UrlParts p;
     if (!ParseUrl(base, p)) return base;
@@ -174,6 +208,16 @@ std::wstring JoinUrl(const std::wstring& base, const std::wstring& rel) {
   std::wstring b = base;
   if (!b.empty() && b.back() != L'/') b += L'/';
   return b + rel;
+}
+
+HttpResult AuthHttpRequest(const ConnectionConfig& cfg, const std::wstring& url,
+                           const std::wstring& method, const std::string& body,
+                           const std::wstring& contentType, const std::wstring& depth = L"",
+                           const std::wstring& ifMatch = L"") {
+  HttpResult result;
+  const std::wstring& origin = !cfg.calendarUrl.empty() ? cfg.calendarUrl : cfg.serverUrl;
+  if (!UrlAllowedForCredentials(origin, url, result.error)) return result;
+  return HttpRequest(url, method, cfg.username, cfg.password, body, contentType, depth, ifMatch);
 }
 
 std::string XmlEscape(const std::string& s) {
@@ -554,7 +598,7 @@ std::vector<CalendarEvent> ListViaPropfindGet(const ConnectionConfig& cfg) {
       "<d:propfind xmlns:d=\"DAV:\">"
       "<d:prop><d:getetag/><d:getcontenttype/><d:resourcetype/></d:prop>"
       "</d:propfind>";
-  auto list = HttpRequest(cfg.calendarUrl, L"PROPFIND", cfg.username, cfg.password, propfind,
+  auto list = AuthHttpRequest(cfg, cfg.calendarUrl, L"PROPFIND", propfind,
                           L"application/xml; charset=utf-8", L"1");
   if (!HttpOk(list.status)) return events;
 
@@ -575,7 +619,8 @@ std::vector<CalendarEvent> ListViaPropfindGet(const ConnectionConfig& cfg) {
                     ctype.find("calendar") != std::string::npos;
     if (!looksIcs) continue;
 
-    auto get = HttpRequest(full, L"GET", cfg.username, cfg.password, {}, L"");
+    if (full.empty()) continue;
+    auto get = AuthHttpRequest(cfg, full, L"GET", {}, L"");
     if (!HttpOk(get.status) || get.body.empty()) continue;
     auto parsed = ParseIcalEvents(get.body);
     for (auto& ev : parsed) {
@@ -615,7 +660,7 @@ std::vector<CalendarTask> ListTodosViaPropfindGet(const ConnectionConfig& cfg) {
       "<d:propfind xmlns:d=\"DAV:\">"
       "<d:prop><d:getetag/><d:getcontenttype/><d:resourcetype/></d:prop>"
       "</d:propfind>";
-  auto list = HttpRequest(cfg.calendarUrl, L"PROPFIND", cfg.username, cfg.password, propfind,
+  auto list = AuthHttpRequest(cfg, cfg.calendarUrl, L"PROPFIND", propfind,
                           L"application/xml; charset=utf-8", L"1");
   if (!HttpOk(list.status)) return tasks;
 
@@ -635,7 +680,8 @@ std::vector<CalendarTask> ListTodosViaPropfindGet(const ConnectionConfig& cfg) {
                     ctype.find("calendar") != std::string::npos;
     if (!looksIcs) continue;
 
-    auto get = HttpRequest(full, L"GET", cfg.username, cfg.password, {}, L"");
+    if (full.empty()) continue;
+    auto get = AuthHttpRequest(cfg, full, L"GET", {}, L"");
     if (!HttpOk(get.status) || get.body.empty()) continue;
     auto parsed = ParseIcalTodos(get.body);
     for (auto& t : parsed) {
@@ -663,8 +709,8 @@ ConnectResult CalDavClient::Connect(const ConnectionConfig& cfg) {
   std::wstring startUrl = EnsureSlash(base);
 
   // 1) PROPFIND the given URL
-  auto probe = HttpRequest(startUrl, L"PROPFIND", cfg.username, cfg.password, kPropfindCalendar,
-                           L"application/xml; charset=utf-8", L"0");
+  auto probe = AuthHttpRequest(cfg, startUrl, L"PROPFIND", kPropfindCalendar,
+                               L"application/xml; charset=utf-8", L"0");
   if (probe.status == 0) {
     r.error = probe.error.empty() ? L"Sin respuesta del servidor." : probe.error;
     lastError_ = r.error;
@@ -694,16 +740,24 @@ ConnectResult CalDavClient::Connect(const ConnectionConfig& cfg) {
   if (HttpOk(probe.status)) {
     std::wstring home = ExtractHrefFromTagBlock(probe.body, "calendar-home-set");
     std::wstring principal = ExtractHrefFromTagBlock(probe.body, "current-user-principal");
-    if (!home.empty()) toScan.push_back(EnsureSlash(JoinUrl(startUrl, home)));
+    if (!home.empty()) {
+      std::wstring joined = JoinUrl(startUrl, home);
+      if (!joined.empty()) toScan.push_back(EnsureSlash(joined));
+    }
     if (!principal.empty()) {
       std::wstring pUrl = EnsureSlash(JoinUrl(startUrl, principal));
-      auto p = HttpRequest(pUrl, L"PROPFIND", cfg.username, cfg.password, kPropfindCalendar,
-                           L"application/xml; charset=utf-8", L"0");
-      if (HttpOk(p.status)) {
-        std::wstring home2 = ExtractHrefFromTagBlock(p.body, "calendar-home-set");
-        if (!home2.empty()) toScan.push_back(EnsureSlash(JoinUrl(pUrl, home2)));
+      if (!pUrl.empty()) {
+        auto p = AuthHttpRequest(cfg, pUrl, L"PROPFIND", kPropfindCalendar,
+                                 L"application/xml; charset=utf-8", L"0");
+        if (HttpOk(p.status)) {
+          std::wstring home2 = ExtractHrefFromTagBlock(p.body, "calendar-home-set");
+          if (!home2.empty()) {
+            std::wstring joined = JoinUrl(pUrl, home2);
+            if (!joined.empty()) toScan.push_back(EnsureSlash(joined));
+          }
+        }
+        toScan.push_back(pUrl);
       }
-      toScan.push_back(pUrl);
     }
   }
 
@@ -723,15 +777,16 @@ ConnectResult CalDavClient::Connect(const ConnectionConfig& cfg) {
 
   std::vector<CalendarCandidate> found;
   for (const auto& url : toScan) {
-    auto depth1 = HttpRequest(url, L"PROPFIND", cfg.username, cfg.password, kPropfindCalendar,
-                              L"application/xml; charset=utf-8", L"1");
+    if (url.empty()) continue;
+    auto depth1 = AuthHttpRequest(cfg, url, L"PROPFIND", kPropfindCalendar,
+                                  L"application/xml; charset=utf-8", L"1");
     if (!HttpOk(depth1.status) && depth1.status != 207) continue;
     auto cals = FindCalendarsInPropfind(url, depth1.body);
     for (auto& c : cals) found.push_back(std::move(c));
 
     // Also if URL itself is calendar
-    auto depth0 = HttpRequest(url, L"PROPFIND", cfg.username, cfg.password, kPropfindCalendar,
-                              L"application/xml; charset=utf-8", L"0");
+    auto depth0 = AuthHttpRequest(cfg, url, L"PROPFIND", kPropfindCalendar,
+                                  L"application/xml; charset=utf-8", L"0");
     if (HttpOk(depth0.status) && LooksLikeCalendar(depth0.body)) {
       CalendarCandidate self;
       self.url = EnsureSlash(url);
@@ -815,7 +870,7 @@ std::vector<CalendarEvent> CalDavClient::ListEvents(const ConnectionConfig& cfg,
                 "\"/>";
     }
     report += "</c:comp-filter></c:comp-filter></c:filter></c:calendar-query>";
-    return HttpRequest(cfg.calendarUrl, L"REPORT", cfg.username, cfg.password, report,
+    return AuthHttpRequest(cfg, cfg.calendarUrl, L"REPORT", report,
                        L"application/xml; charset=utf-8", L"1");
   };
 
@@ -868,7 +923,7 @@ CalendarEvent CalDavClient::PutEvent(const ConnectionConfig& cfg, const Calendar
   ev.href += filename;
 
   std::string body = WideToUtf8(BuildIcal(ev));
-  auto res = HttpRequest(ev.href, L"PUT", cfg.username, cfg.password, body,
+  auto res = AuthHttpRequest(cfg, ev.href, L"PUT", body,
                          L"text/calendar; charset=utf-8");
   if (res.status < 200 || res.status >= 300) {
     lastError_ = L"Error al crear evento (HTTP " + std::to_wstring(res.status) + L").";
@@ -880,7 +935,7 @@ CalendarEvent CalDavClient::PutEvent(const ConnectionConfig& cfg, const Calendar
 
 void CalDavClient::UpdateEvent(const ConnectionConfig& cfg, const CalendarEvent& input) {
   std::string body = WideToUtf8(BuildIcal(input));
-  auto res = HttpRequest(input.href, L"PUT", cfg.username, cfg.password, body,
+  auto res = AuthHttpRequest(cfg, input.href, L"PUT", body,
                          L"text/calendar; charset=utf-8", L"",
                          input.etag.empty() ? L"*" : input.etag);
   if (res.status < 200 || res.status >= 300) {
@@ -890,7 +945,7 @@ void CalDavClient::UpdateEvent(const ConnectionConfig& cfg, const CalendarEvent&
 }
 
 void CalDavClient::RemoveEvent(const ConnectionConfig& cfg, const CalendarEvent& ev) {
-  auto res = HttpRequest(ev.href, L"DELETE", cfg.username, cfg.password, {}, L"", L"",
+  auto res = AuthHttpRequest(cfg, ev.href, L"DELETE", {}, L"", L"",
                          ev.etag.empty() ? L"" : ev.etag);
   if (res.status < 200 || res.status >= 300) {
     lastError_ = L"Error al eliminar evento (HTTP " + std::to_wstring(res.status) + L").";
@@ -910,7 +965,7 @@ std::vector<CalendarTask> CalDavClient::ListTasks(const ConnectionConfig& cfg) {
       "<c:comp-filter name=\"VTODO\"/>"
       "</c:comp-filter></c:filter></c:calendar-query>";
 
-  auto res = HttpRequest(cfg.calendarUrl, L"REPORT", cfg.username, cfg.password, report,
+  auto res = AuthHttpRequest(cfg, cfg.calendarUrl, L"REPORT", report,
                          L"application/xml; charset=utf-8", L"1");
   if (HttpOk(res.status)) {
     tasks = ParseTodosFromMultistatus(res.body, cfg.calendarUrl);
@@ -944,7 +999,7 @@ CalendarTask CalDavClient::PutTask(const ConnectionConfig& cfg, const CalendarTa
   task.href += filename;
 
   std::string body = WideToUtf8(BuildIcalTodo(task));
-  auto res = HttpRequest(task.href, L"PUT", cfg.username, cfg.password, body,
+  auto res = AuthHttpRequest(cfg, task.href, L"PUT", body,
                          L"text/calendar; charset=utf-8");
   if (res.status < 200 || res.status >= 300) {
     lastError_ = L"Error al crear tarea (HTTP " + std::to_wstring(res.status) + L").";
@@ -956,7 +1011,7 @@ CalendarTask CalDavClient::PutTask(const ConnectionConfig& cfg, const CalendarTa
 
 void CalDavClient::UpdateTask(const ConnectionConfig& cfg, const CalendarTask& input) {
   std::string body = WideToUtf8(BuildIcalTodo(input));
-  auto res = HttpRequest(input.href, L"PUT", cfg.username, cfg.password, body,
+  auto res = AuthHttpRequest(cfg, input.href, L"PUT", body,
                          L"text/calendar; charset=utf-8", L"",
                          input.etag.empty() ? L"*" : input.etag);
   if (res.status < 200 || res.status >= 300) {
@@ -966,7 +1021,7 @@ void CalDavClient::UpdateTask(const ConnectionConfig& cfg, const CalendarTask& i
 }
 
 void CalDavClient::RemoveTask(const ConnectionConfig& cfg, const CalendarTask& task) {
-  auto res = HttpRequest(task.href, L"DELETE", cfg.username, cfg.password, {}, L"", L"",
+  auto res = AuthHttpRequest(cfg, task.href, L"DELETE", {}, L"", L"",
                          task.etag.empty() ? L"" : task.etag);
   if (res.status < 200 || res.status >= 300) {
     lastError_ = L"Error al eliminar tarea (HTTP " + std::to_wstring(res.status) + L").";

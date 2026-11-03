@@ -6,11 +6,13 @@ Interfaz en español. Incluye **modo demo** (sin servidor) para probar la UI off
 
 ## Características
 
-- Conexión a servidor CalDAV (URL, usuario, contraseña)
-- Listar / crear / editar / eliminar eventos
+- Conexión a servidor CalDAV (URL, usuario, contraseña) con aviso si usa HTTP
+- Eventos y tareas (VTODO): listar / crear / editar / eliminar
+- Calendario mensual + listado de próximos eventos (límite 100)
 - Protocolo CalDAV vía **WinHTTP** (PROPFIND, REPORT, PUT, DELETE) + iCalendar propio
-- Aspecto nativo de Windows (Common Controls v6 / Segoe UI / MS Shell Dlg)
-- Instalador **NSIS** o ejecutable **portable** (~2,5 MB)
+- Contraseña en Credential Manager; notificaciones VALARM opcionales
+- Aspecto nativo de Windows (Common Controls v6 / Segoe UI)
+- Instalador **NSIS** o ejecutable **portable**
 
 ## Requisitos para ejecutar
 
@@ -40,11 +42,11 @@ Los artefactos compilados de esta rama están en `dist/`:
 
 1. Pulse **Conectar…**
 2. Indique URL CalDAV, usuario y contraseña **o** active **Modo demo (sin servidor)**
-3. Alterne **Eventos** / **Tareas** (Ctrl+1 / Ctrl+2). En eventos: calendario a la izquierda (días con eventos en negrita; ◀/Hoy/▶ o clic filtra el día; **Ver todos** / Esc); listado a la derecha con búsqueda, fechas relativas («Hoy 14:00») y cabecera de contexto; por defecto solo hoy en adelante (**Ver pasados**). Menú contextual y atajos: Ctrl+N, Entrar, Supr, F5. En tareas (VTODO): crear/editar/completar/eliminar; vencidas en rojo; **Ver hechas** muestra u oculta completadas
+3. Alterne **Eventos** / **Tareas** (Ctrl+1 / Ctrl+2). En eventos: calendario a la izquierda (días con eventos en negrita; ◀/Hoy/▶ eligen la fecha de «Nuevo evento»); listado a la derecha con todos los próximos (máx. 100), búsqueda y fechas relativas; por defecto solo hoy en adelante (**Ver pasados**). Menú contextual y atajos: Ctrl+N, Entrar, Supr, F5, Esc limpia búsqueda. En tareas (VTODO): crear/editar/completar/eliminar; vencidas en rojo; **Ver hechas** muestra u oculta completadas
 4. En el diálogo del evento: **Notificaciones** → Añadir / Editar / Eliminar avisos (VALARM)
 5. En **Opciones…**: bandeja del sistema y notificaciones de avisos VALARM
 
-La URL y el usuario se guardan en `%APPDATA%\ClienteCalDAV\settings.ini`. La contraseña se guarda de forma segura en el **Administrador de credenciales de Windows** (cifrada por el sistema, nunca en texto claro en el INI), si marca «Recordar contraseña».
+La URL y el usuario se guardan en `%APPDATA%\ClienteCalDAV\settings.ini`. La contraseña se guarda de forma segura en el **Administrador de credenciales de Windows** (cifrada por el sistema, nunca en texto claro en el INI), si marca «Recordar contraseña». Más detalle en [SECURITY.md](SECURITY.md).
 
 ## Compilar en Windows (MSVC)
 

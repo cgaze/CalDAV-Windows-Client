@@ -1,2 +1,2 @@
-6e46bdc723e1af9f331e9082449a6d12dd391939fc441692979d69a48da3b60a  Cliente-CalDAV-Nativo-Portable.exe
-f9451a103767c63d0d5c9ba487c81ba20fb4b6ee1b6c43bdf81246b1db13377e  Cliente-CalDAV-Nativo-Setup.exe
+b572293d03792d222184188bc9594c6fc15b3184832074ec262267e9bccd6508  Cliente-CalDAV-Nativo-Portable.exe
+2aedd9d6a0823f641bcd786bbe3de035beef53f9e409107814bd60509f43fdc4  Cliente-CalDAV-Nativo-Setup.exe

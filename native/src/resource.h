@@ -73,6 +73,8 @@
 #define IDC_BTN_NEXT_DAY            2020
 #define IDC_EMPTY_HINT              2021
 #define IDC_SEARCH_LABEL            2022
+#define IDC_CAL_HEADER              2023
+#define IDC_CAL_SUBTITLE            2024
 
 #define IDM_TRAY_RESTORE            4001
 #define IDM_TRAY_EXIT               4002
