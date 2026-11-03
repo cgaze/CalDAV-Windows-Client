@@ -39,10 +39,14 @@ HWND g_list = nullptr;
 HWND g_monthcal = nullptr;
 HWND g_status = nullptr;
 HWND g_listHeader = nullptr;
+HWND g_searchEdit = nullptr;
+HWND g_emptyHint = nullptr;
 HWND g_tooltips = nullptr;
 HFONT g_uiFont = nullptr;
 HFONT g_uiFontBold = nullptr;
 HACCEL g_accel = nullptr;
+std::wstring g_searchText;
+std::wstring g_selectedUid;
 
 ConnectionConfig g_cfg;
 std::unique_ptr<DemoStore> g_demo;
@@ -239,19 +243,109 @@ void FormatDayLabel(const SYSTEMTIME& st, wchar_t* out, size_t cch) {
   swprintf(out, cch, L"%02d/%02d/%04d", st.wDay, st.wMonth, st.wYear);
 }
 
+std::wstring FriendlyDayCaption(const SYSTEMTIME& day) {
+  SYSTEMTIME today{};
+  GetLocalTime(&today);
+  today.wHour = today.wMinute = today.wSecond = today.wMilliseconds = 0;
+  SYSTEMTIME d = day;
+  d.wHour = d.wMinute = d.wSecond = d.wMilliseconds = 0;
+
+  auto dayNum = [](SYSTEMTIME st) -> int {
+    st.wHour = 12;
+    SYSTEMTIME utc{};
+    FILETIME ft{};
+    if (!TzSpecificLocalTimeToSystemTime(nullptr, &st, &utc) || !SystemTimeToFileTime(&utc, &ft))
+      return (int)st.wYear * 10000 + (int)st.wMonth * 100 + (int)st.wDay;
+    ULARGE_INTEGER u{};
+    u.LowPart = ft.dwLowDateTime;
+    u.HighPart = ft.dwHighDateTime;
+    return (int)(u.QuadPart / (86400ULL * 10000000ULL));
+  };
+  const int diff = dayNum(d) - dayNum(today);
+
+  SYSTEMTIME noon = d;
+  noon.wHour = 12;
+  SYSTEMTIME utc{}, local{};
+  WORD dow = 0;
+  if (TzSpecificLocalTimeToSystemTime(nullptr, &noon, &utc) &&
+      SystemTimeToTzSpecificLocalTime(nullptr, &utc, &local)) {
+    dow = local.wDayOfWeek;
+  }
+  static const wchar_t* names[] = {L"domingo", L"lunes", L"martes", L"miércoles",
+                                   L"jueves",  L"viernes", L"sábado"};
+  const wchar_t* wd = (dow <= 6) ? names[dow] : L"";
+
+  wchar_t dateBuf[32];
+  FormatDayLabel(d, dateBuf, 32);
+  if (diff == 0) return std::wstring(L"Hoy · ") + dateBuf;
+  if (diff == 1) return std::wstring(L"Mañana · ") + dateBuf;
+  if (diff == -1) return std::wstring(L"Ayer · ") + dateBuf;
+  return std::wstring(wd) + L" · " + dateBuf;
+}
+
+std::wstring ToLowerCopy(std::wstring s) {
+  if (!s.empty()) CharLowerBuffW(s.data(), (DWORD)s.size());
+  return s;
+}
+
+bool MatchesSearch(const std::wstring& haystack) {
+  if (g_searchText.empty()) return true;
+  return ToLowerCopy(haystack).find(g_searchText) != std::wstring::npos;
+}
+
+void UpdateWindowChrome() {
+  if (!g_main) return;
+  std::wstring title = L"Cliente CalDAV";
+  if (g_connected) {
+    title += g_showTasks ? L" — Tareas" : L" — Eventos";
+    if (g_cfg.demoMode)
+      title += L" · demo";
+    else if (!g_cfg.username.empty())
+      title += L" · " + g_cfg.username;
+  } else {
+    title += L" — No conectado";
+  }
+  SetWindowTextW(g_main, title.c_str());
+  if (HWND connect = GetDlgItem(g_main, IDC_BTN_CONNECT)) {
+    SetWindowTextW(connect, g_connected ? L"Cuenta…" : L"Conectar…");
+  }
+}
+
+void UpdateEmptyHint(int visibleCount) {
+  if (!g_emptyHint) return;
+  if (visibleCount > 0) {
+    ShowWindow(g_emptyHint, SW_HIDE);
+    return;
+  }
+  std::wstring tip;
+  if (!g_connected) {
+    tip = L"Pulse Conectar… o active el modo demo para empezar.";
+  } else if (!g_searchText.empty()) {
+    tip = L"Ningún resultado para la búsqueda. Pruebe otro texto o borre el filtro.";
+  } else if (g_showTasks) {
+    tip = g_showCompletedTasks ? L"No hay tareas."
+                               : L"No hay tareas pendientes. Pulse «Nueva tarea» o «Ver hechas».";
+  } else if (g_dayFilterActive) {
+    tip = L"No hay eventos este día. Pulse «Nuevo evento» o «Ver todos».";
+  } else {
+    tip = L"No hay próximos eventos. Pulse «Nuevo evento» o «Ver pasados».";
+  }
+  SetWindowTextW(g_emptyHint, tip.c_str());
+  ShowWindow(g_emptyHint, SW_SHOW);
+}
+
 void UpdateListHeader(int visibleCount = -1) {
   if (!g_listHeader) return;
   std::wstring text;
   if (g_showTasks) {
     text = g_showCompletedTasks ? L"Tareas (incl. completadas)" : L"Tareas pendientes";
   } else if (g_dayFilterActive) {
-    wchar_t dayBuf[32];
-    FormatDayLabel(g_selectedDay, dayBuf, 32);
-    text = L"Eventos del ";
-    text += dayBuf;
+    text = L"Eventos · ";
+    text += FriendlyDayCaption(g_selectedDay);
   } else {
     text = g_showPastEvents ? L"Todos los eventos" : L"Próximos eventos";
   }
+  if (!g_searchText.empty()) text += L" · filtrado";
   if (visibleCount >= 0) {
     text += L" · ";
     text += std::to_wstring(visibleCount);
@@ -259,11 +353,6 @@ void UpdateListHeader(int visibleCount = -1) {
       text += visibleCount == 1 ? L" tarea" : L" tareas";
     else
       text += visibleCount == 1 ? L" evento" : L" eventos";
-  }
-  if (visibleCount == 0) {
-    text += g_showTasks ? L" — no hay tareas que mostrar"
-                        : (g_dayFilterActive ? L" — ningún evento este día"
-                                             : L" — lista vacía");
   }
   SetWindowTextW(g_listHeader, text.c_str());
 }
@@ -295,6 +384,8 @@ void UpdateModeButtons() {
   HWND neu = GetDlgItem(g_main, IDC_BTN_NEW);
   HWND clearDay = GetDlgItem(g_main, IDC_BTN_CLEAR_DAY);
   HWND today = GetDlgItem(g_main, IDC_BTN_TODAY);
+  HWND prev = GetDlgItem(g_main, IDC_BTN_PREV_DAY);
+  HWND next = GetDlgItem(g_main, IDC_BTN_NEXT_DAY);
   if (g_showTasks) {
     if (past) SetWindowTextW(past, g_showCompletedTasks ? L"Ocultar hechas" : L"Ver hechas");
     if (neu) SetWindowTextW(neu, L"Nueva tarea");
@@ -302,14 +393,19 @@ void UpdateModeButtons() {
     if (g_monthcal) ShowWindow(g_monthcal, SW_HIDE);
     if (clearDay) ShowWindow(clearDay, SW_HIDE);
     if (today) ShowWindow(today, SW_HIDE);
+    if (prev) ShowWindow(prev, SW_HIDE);
+    if (next) ShowWindow(next, SW_HIDE);
   } else {
     if (past) SetWindowTextW(past, g_showPastEvents ? L"Ocultar pasados" : L"Ver pasados");
     if (neu) SetWindowTextW(neu, L"Nuevo evento");
     if (complete) ShowWindow(complete, SW_HIDE);
     if (g_monthcal) ShowWindow(g_monthcal, SW_SHOW);
     if (today) ShowWindow(today, SW_SHOW);
+    if (prev) ShowWindow(prev, SW_SHOW);
+    if (next) ShowWindow(next, SW_SHOW);
     if (clearDay) ShowWindow(clearDay, g_dayFilterActive ? SW_SHOW : SW_HIDE);
   }
+  UpdateWindowChrome();
   UpdateActionButtons();
 }
 
@@ -455,6 +551,7 @@ void SetupListColumns() {
 
 std::wstring TaskStatusLabel(const CalendarTask& t) {
   if (t.IsCompleted()) return L"Completada";
+  if (IsTaskOverdue(t)) return L"Vencida";
   if (t.status == L"IN-PROCESS")
     return L"En curso (" + std::to_wstring(t.percentComplete) + L"%)";
   if (t.status == L"CANCELLED") return L"Cancelada";
@@ -468,9 +565,57 @@ std::wstring TaskPriorityLabel(int p) {
   return L"Baja";
 }
 
+void RememberSelectionUid() {
+  const int idx = SelectedIndex();
+  if (idx < 0) {
+    g_selectedUid.clear();
+    return;
+  }
+  if (g_showTasks)
+    g_selectedUid = g_tasks[idx].uid;
+  else
+    g_selectedUid = g_events[idx].uid;
+}
+
+void RestoreSelectionUid() {
+  if (g_selectedUid.empty() || !g_list) return;
+  const int n = ListView_GetItemCount(g_list);
+  for (int row = 0; row < n; ++row) {
+    LVITEMW item{};
+    item.mask = LVIF_PARAM;
+    item.iItem = row;
+    if (!ListView_GetItem(g_list, &item)) continue;
+    const int idx = (int)item.lParam;
+    const std::wstring* uid = nullptr;
+    if (g_showTasks) {
+      if (idx >= 0 && idx < (int)g_tasks.size()) uid = &g_tasks[idx].uid;
+    } else if (idx >= 0 && idx < (int)g_events.size()) {
+      uid = &g_events[idx].uid;
+    }
+    if (uid && *uid == g_selectedUid) {
+      ListView_SetItemState(g_list, row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+      ListView_EnsureVisible(g_list, row, FALSE);
+      return;
+    }
+  }
+}
+
+void ReadSearchText() {
+  g_searchText.clear();
+  if (!g_searchEdit) return;
+  wchar_t buf[256]{};
+  GetWindowTextW(g_searchEdit, buf, 256);
+  g_searchText = ToLowerCopy(buf);
+  // Trim spaces
+  while (!g_searchText.empty() && g_searchText.front() == L' ') g_searchText.erase(g_searchText.begin());
+  while (!g_searchText.empty() && g_searchText.back() == L' ') g_searchText.pop_back();
+}
+
 void RefreshList() {
+  RememberSelectionUid();
   ListView_DeleteAllItems(g_list);
   UpdateModeButtons();
+  ReadSearchText();
   int row = 0;
   int visible = 0;
   int hidden = 0;
@@ -482,6 +627,7 @@ void RefreshList() {
         ++hidden;
         continue;
       }
+      if (!MatchesSearch(t.title + L" " + t.description)) continue;
       LVITEMW item{};
       item.mask = LVIF_TEXT | LVIF_PARAM;
       item.iItem = row;
@@ -489,7 +635,7 @@ void RefreshList() {
       item.lParam = i;
       ListView_InsertItem(g_list, &item);
       std::wstring due =
-          t.dueIso.empty() ? L"—" : FormatDisplayDate(t.dueIso, t.dueAllDay);
+          t.dueIso.empty() ? L"—" : FormatFriendlyDate(t.dueIso, t.dueAllDay);
       std::wstring st = TaskStatusLabel(t);
       std::wstring pr = TaskPriorityLabel(t.priority);
       ListView_SetItemText(g_list, row, 1, const_cast<LPWSTR>(due.c_str()));
@@ -499,11 +645,14 @@ void RefreshList() {
       ++visible;
     }
     UpdateListHeader(visible);
+    UpdateEmptyHint(visible);
+    RestoreSelectionUid();
     UpdateActionButtons();
     if (g_connected) {
       std::wstring msg = std::to_wstring(visible) + L" tareas";
       if (!g_showCompletedTasks && hidden > 0)
         msg += L" (ocultas " + std::to_wstring(hidden) + L" completadas)";
+      if (!g_searchText.empty()) msg += L" · búsqueda activa";
       SetStatus(msg);
     }
     return;
@@ -520,6 +669,7 @@ void RefreshList() {
         continue;
       }
     }
+    if (!MatchesSearch(ev.title + L" " + ev.location + L" " + ev.description)) continue;
     LVITEMW item{};
     item.mask = LVIF_TEXT | LVIF_PARAM;
     item.iItem = row;
@@ -527,8 +677,8 @@ void RefreshList() {
     item.lParam = i;
     ListView_InsertItem(g_list, &item);
 
-    std::wstring start = FormatDisplayDate(ev.startIso, ev.allDay);
-    std::wstring end = FormatDisplayDate(ev.endIso, ev.allDay);
+    std::wstring start = FormatFriendlyDate(ev.startIso, ev.allDay);
+    std::wstring end = FormatFriendlyDate(ev.endIso, ev.allDay);
     ListView_SetItemText(g_list, row, 1, const_cast<LPWSTR>(start.c_str()));
     ListView_SetItemText(g_list, row, 2, const_cast<LPWSTR>(end.c_str()));
     ListView_SetItemText(g_list, row, 3, const_cast<LPWSTR>(ev.location.c_str()));
@@ -540,19 +690,20 @@ void RefreshList() {
   }
   UpdateMonthCalDayState();
   UpdateListHeader(visible);
+  UpdateEmptyHint(visible);
+  RestoreSelectionUid();
   UpdateActionButtons();
   if (g_connected) {
     std::wstring msg = std::to_wstring(visible) + L" eventos";
     if (g_dayFilterActive) {
-      wchar_t dayBuf[32];
-      FormatDayLabel(g_selectedDay, dayBuf, 32);
-      msg += L" del ";
-      msg += dayBuf;
+      msg += L" · ";
+      msg += FriendlyDayCaption(g_selectedDay);
     } else if (!g_showPastEvents && hidden > 0) {
       msg += L" (ocultos " + std::to_wstring(hidden) + L" pasados)";
     } else if (g_showPastEvents) {
       msg += L" (incl. pasados)";
     }
+    if (!g_searchText.empty()) msg += L" · búsqueda activa";
     SetStatus(msg);
   }
 }
@@ -694,6 +845,15 @@ void GoToToday() {
   RefreshList();
 }
 
+void ShiftSelectedDay(int deltaDays) {
+  g_selectedDay = AddLocalDays(g_selectedDay, deltaDays);
+  g_dayFilterActive = true;
+  if (g_monthcal) MonthCal_SetCurSel(g_monthcal, &g_selectedDay);
+  UpdateModeButtons();
+  Layout(g_main);
+  RefreshList();
+}
+
 void OnCalendarDaySelected() {
   if (!g_monthcal) return;
   SYSTEMTIME st{};
@@ -704,6 +864,14 @@ void OnCalendarDaySelected() {
   UpdateModeButtons();
   Layout(g_main);
   RefreshList();
+}
+
+void SyncConnectDemoFields(HWND hwnd) {
+  const bool demo = IsDlgButtonChecked(hwnd, IDC_DEMO) == BST_CHECKED;
+  EnableWindow(GetDlgItem(hwnd, IDC_URL), !demo);
+  EnableWindow(GetDlgItem(hwnd, IDC_USER), !demo);
+  EnableWindow(GetDlgItem(hwnd, IDC_PASS), !demo);
+  EnableWindow(GetDlgItem(hwnd, IDC_REMEMBER_PASS), !demo);
 }
 
 void AddButtonTooltip(HWND btn, const wchar_t* text) {
@@ -731,6 +899,10 @@ void ShowListContextMenu() {
   AppendMenuW(menu, MF_STRING | (sel ? 0 : MF_GRAYED), IDM_CTX_DELETE, L"Eliminar\tSupr");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(menu, MF_STRING, IDM_CTX_REFRESH, L"Actualizar\tF5");
+  if (!g_showTasks) {
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, IDM_CTX_TODAY, L"Ir a hoy");
+  }
   SetForegroundWindow(g_main);
   TrackPopupMenu(menu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, g_main, nullptr);
   DestroyMenu(menu);
@@ -771,11 +943,16 @@ INT_PTR CALLBACK ConnectDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
       CheckDlgButton(hwnd, IDC_DEMO, g_cfg.demoMode ? BST_CHECKED : BST_UNCHECKED);
       CheckDlgButton(hwnd, IDC_REMEMBER_PASS,
                      g_cfg.rememberPassword ? BST_CHECKED : BST_UNCHECKED);
-      SetWindowTextW(hwnd, L"Conexión CalDAV");
+      SetWindowTextW(hwnd, g_connected ? L"Cuenta CalDAV" : L"Conexión CalDAV");
+      SyncConnectDemoFields(hwnd);
       return TRUE;
     }
     case WM_COMMAND: {
       const int id = LOWORD(wParam);
+      if (id == IDC_DEMO && HIWORD(wParam) == BN_CLICKED) {
+        SyncConnectDemoFields(hwnd);
+        return TRUE;
+      }
       if (id == IDC_CONNECT_CANCEL || id == IDCANCEL) {
         EndDialog(hwnd, IDCANCEL);
         return TRUE;
@@ -1391,14 +1568,14 @@ void Layout(HWND hwnd) {
   const int gap = 6;
   const int btnH = 28;
   const int statusH = 24;
-  const int headerH = 22;
+  const int headerH = 20;
+  const int searchH = 24;
   const int calBtnH = 26;
 
   auto placeRow = [&](int y, std::initializer_list<std::pair<HWND, int>> items) {
     int x = pad;
     for (const auto& it : items) {
       if (!it.first) continue;
-      // Hide zero-width placeholders without moving them into the row.
       if (it.second <= 0) {
         ShowWindow(it.first, SW_HIDE);
         continue;
@@ -1408,7 +1585,6 @@ void Layout(HWND hwnd) {
     }
   };
 
-  // Row 1: view toggle + connection
   placeRow(pad, {
                     {GetDlgItem(hwnd, IDC_BTN_EVENTS), 92},
                     {GetDlgItem(hwnd, IDC_BTN_TASKS), 92},
@@ -1417,14 +1593,12 @@ void Layout(HWND hwnd) {
                     {GetDlgItem(hwnd, IDC_BTN_OPTIONS), 100},
                 });
 
-  // Thin separator under the primary toolbar.
   const int ySep = pad + btnH + 4;
   if (HWND sep = GetDlgItem(hwnd, IDC_TOOL_SEP)) {
     MoveWindow(sep, pad, ySep, rc.right - 2 * pad, 2, TRUE);
     ShowWindow(sep, SW_SHOW);
   }
 
-  // Row 2: item actions
   const int y2 = ySep + 8;
   if (g_showTasks) {
     placeRow(y2, {
@@ -1447,20 +1621,44 @@ void Layout(HWND hwnd) {
 
   const int yContent = y2 + btnH + pad;
   const int contentH = rc.bottom - yContent - statusH - pad;
-  const int listTop = yContent + headerH + 4;
-  const int listH = contentH - headerH - 4;
+  const int metaH = headerH + gap + searchH;
+  const int listTop = yContent + metaH + 4;
+  const int listH = contentH - metaH - 4;
+
+  auto placeListMeta = [&](int left, int width) {
+    if (width < 80) width = 80;
+    if (g_listHeader) {
+      ShowWindow(g_listHeader, SW_SHOW);
+      MoveWindow(g_listHeader, left, yContent, width, headerH, TRUE);
+    }
+    HWND searchLabel = GetDlgItem(hwnd, IDC_SEARCH_LABEL);
+    const int searchY = yContent + headerH + 2;
+    const int labelW = 58;
+    if (searchLabel) {
+      ShowWindow(searchLabel, SW_SHOW);
+      MoveWindow(searchLabel, left, searchY + 2, labelW, searchH - 2, TRUE);
+    }
+    if (g_searchEdit) {
+      ShowWindow(g_searchEdit, SW_SHOW);
+      MoveWindow(g_searchEdit, left + labelW + 4, searchY, width - labelW - 4, searchH, TRUE);
+    }
+  };
+
+  auto placeEmptyOverList = [&](int left, int top, int width, int height) {
+    if (!g_emptyHint) return;
+    const int hintH = 48;
+    const int hy = top + (height > hintH ? (height - hintH) / 3 : 8);
+    MoveWindow(g_emptyHint, left + 12, hy, (width > 24 ? width - 24 : width), hintH, TRUE);
+  };
 
   if (g_showTasks) {
     if (g_monthcal) ShowWindow(g_monthcal, SW_HIDE);
-    HWND today = GetDlgItem(hwnd, IDC_BTN_TODAY);
-    HWND clearDay = GetDlgItem(hwnd, IDC_BTN_CLEAR_DAY);
-    if (today) ShowWindow(today, SW_HIDE);
-    if (clearDay) ShowWindow(clearDay, SW_HIDE);
-    if (g_listHeader) {
-      ShowWindow(g_listHeader, SW_SHOW);
-      MoveWindow(g_listHeader, pad, yContent, rc.right - 2 * pad, headerH, TRUE);
+    for (int id : {IDC_BTN_TODAY, IDC_BTN_CLEAR_DAY, IDC_BTN_PREV_DAY, IDC_BTN_NEXT_DAY}) {
+      if (HWND h = GetDlgItem(hwnd, id)) ShowWindow(h, SW_HIDE);
     }
+    placeListMeta(pad, rc.right - 2 * pad);
     if (g_list) MoveWindow(g_list, pad, listTop, rc.right - 2 * pad, listH > 40 ? listH : 40, TRUE);
+    placeEmptyOverList(pad, listTop, rc.right - 2 * pad, listH);
   } else {
     const int calW = 268;
     int usedCalW = calW;
@@ -1472,25 +1670,38 @@ void Layout(HWND hwnd) {
       int h = ideal.bottom - ideal.top;
       if (w < 230) w = 230;
       if (w > calW) w = calW;
-      const int calBtns = calBtnH + gap;
+      const int calBtns = calBtnH * 2 + gap * 2;
       if (h > contentH - calBtns) h = contentH - calBtns;
       if (h < 160) h = (contentH - calBtns > 160) ? 160 : (contentH - calBtns);
       MoveWindow(g_monthcal, pad, yContent, w, h, TRUE);
       usedCalW = w;
 
+      HWND prev = GetDlgItem(hwnd, IDC_BTN_PREV_DAY);
       HWND today = GetDlgItem(hwnd, IDC_BTN_TODAY);
+      HWND next = GetDlgItem(hwnd, IDC_BTN_NEXT_DAY);
       HWND clearDay = GetDlgItem(hwnd, IDC_BTN_CLEAR_DAY);
-      const int by = yContent + h + gap;
+      int by = yContent + h + gap;
       int bx = pad;
+      const int navW = (w - 2 * gap) / 3;
+      if (prev) {
+        ShowWindow(prev, SW_SHOW);
+        MoveWindow(prev, bx, by, navW, calBtnH, TRUE);
+        bx += navW + gap;
+      }
       if (today) {
         ShowWindow(today, SW_SHOW);
-        MoveWindow(today, bx, by, 70, calBtnH, TRUE);
-        bx += 70 + gap;
+        MoveWindow(today, bx, by, navW, calBtnH, TRUE);
+        bx += navW + gap;
       }
+      if (next) {
+        ShowWindow(next, SW_SHOW);
+        MoveWindow(next, bx, by, w - (bx - pad), calBtnH, TRUE);
+      }
+      by += calBtnH + gap;
       if (clearDay) {
         if (g_dayFilterActive) {
           ShowWindow(clearDay, SW_SHOW);
-          MoveWindow(clearDay, bx, by, 100, calBtnH, TRUE);
+          MoveWindow(clearDay, pad, by, w, calBtnH, TRUE);
         } else {
           ShowWindow(clearDay, SW_HIDE);
         }
@@ -1499,12 +1710,10 @@ void Layout(HWND hwnd) {
 
     const int listLeft = pad + usedCalW + gap + 4;
     const int listW = rc.right - listLeft - pad;
-    if (g_listHeader) {
-      ShowWindow(g_listHeader, SW_SHOW);
-      MoveWindow(g_listHeader, listLeft, yContent, listW > 40 ? listW : 40, headerH, TRUE);
-    }
+    placeListMeta(listLeft, listW);
     if (g_list)
       MoveWindow(g_list, listLeft, listTop, listW > 40 ? listW : 40, listH > 40 ? listH : 40, TRUE);
+    placeEmptyOverList(listLeft, listTop, listW, listH);
     UpdateMonthCalDayState();
   }
 
@@ -1541,6 +1750,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     hwnd, (HMENU)(INT_PTR)IDC_BTN_CLEAR_DAY, g_inst, nullptr);
       CreateWindowW(L"BUTTON", L"Hoy", WS_CHILD | BS_PUSHBUTTON | WS_TABSTOP, 0, 0, 0, 0, hwnd,
                     (HMENU)(INT_PTR)IDC_BTN_TODAY, g_inst, nullptr);
+      CreateWindowW(L"BUTTON", L"◀", WS_CHILD | BS_PUSHBUTTON | WS_TABSTOP, 0, 0, 0, 0, hwnd,
+                    (HMENU)(INT_PTR)IDC_BTN_PREV_DAY, g_inst, nullptr);
+      CreateWindowW(L"BUTTON", L"▶", WS_CHILD | BS_PUSHBUTTON | WS_TABSTOP, 0, 0, 0, 0, hwnd,
+                    (HMENU)(INT_PTR)IDC_BTN_NEXT_DAY, g_inst, nullptr);
       CreateWindowW(L"BUTTON", L"Opciones…", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_TABSTOP, 0,
                     0, 0, 0, hwnd, (HMENU)(INT_PTR)IDC_BTN_OPTIONS, g_inst, nullptr);
       CreateWindowW(L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_ETCHEDHORZ, 0, 0, 0, 0, hwnd,
@@ -1557,6 +1770,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       g_listHeader =
           CreateWindowW(L"STATIC", L"Próximos eventos", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
                         0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)IDC_LIST_HEADER, g_inst, nullptr);
+      CreateWindowW(L"STATIC", L"Buscar:", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, 0, 0, 0, 0,
+                    hwnd, (HMENU)(INT_PTR)IDC_SEARCH_LABEL, g_inst, nullptr);
+      g_searchEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+                                     WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | WS_TABSTOP, 0, 0, 0, 0,
+                                     hwnd, (HMENU)(INT_PTR)IDC_SEARCH, g_inst, nullptr);
+      SendMessageW(g_searchEdit, EM_SETCUEBANNER, TRUE, (LPARAM)L"Título, lugar…");
 
       g_list = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"",
                                WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL |
@@ -1565,6 +1784,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       ListView_SetExtendedListViewStyle(g_list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER |
                                                     LVS_EX_LABELTIP);
       SetupListColumns();
+
+      g_emptyHint = CreateWindowW(L"STATIC", L"", WS_CHILD | SS_CENTER | SS_NOPREFIX, 0, 0, 0, 0,
+                                  hwnd, (HMENU)(INT_PTR)IDC_EMPTY_HINT, g_inst, nullptr);
 
       g_status = CreateWindowExW(WS_EX_STATICEDGE, L"STATIC",
                                  L"No conectado. Pulse Conectar… o use modo demo.",
@@ -1584,10 +1806,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         AddButtonTooltip(GetDlgItem(hwnd, IDC_BTN_EDIT), L"Editar selección (Entrar)");
         AddButtonTooltip(GetDlgItem(hwnd, IDC_BTN_DELETE), L"Eliminar selección (Supr)");
         AddButtonTooltip(GetDlgItem(hwnd, IDC_BTN_TODAY), L"Ir a hoy y filtrar el día");
+        AddButtonTooltip(GetDlgItem(hwnd, IDC_BTN_PREV_DAY), L"Día anterior");
+        AddButtonTooltip(GetDlgItem(hwnd, IDC_BTN_NEXT_DAY), L"Día siguiente");
         AddButtonTooltip(GetDlgItem(hwnd, IDC_BTN_CLEAR_DAY),
                          L"Quitar filtro del día (Esc)");
         AddButtonTooltip(GetDlgItem(hwnd, IDC_BTN_PAST),
                          L"Mostrar u ocultar elementos pasados o completados");
+        AddButtonTooltip(g_searchEdit, L"Filtrar la lista por texto");
       }
 
       NONCLIENTMETRICSW ncm{sizeof(ncm)};
@@ -1608,6 +1833,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
       CheckDlgButton(hwnd, IDC_BTN_EVENTS, BST_CHECKED);
       UpdateModeButtons();
+      UpdateEmptyHint(0);
       Layout(hwnd);
       SetTimer(hwnd, IDT_ALARM_CHECK, kAlarmCheckMs, nullptr);
       return 0;
@@ -1674,10 +1900,22 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
           ClearDayFilter();
           break;
         case IDC_BTN_TODAY:
+        case IDM_CTX_TODAY:
           GoToToday();
+          break;
+        case IDC_BTN_PREV_DAY:
+          ShiftSelectedDay(-1);
+          break;
+        case IDC_BTN_NEXT_DAY:
+          ShiftSelectedDay(1);
           break;
         case IDC_BTN_OPTIONS:
           DoOptions();
+          break;
+        case IDC_SEARCH:
+          if (HIWORD(wParam) == EN_CHANGE) {
+            RefreshList();
+          }
           break;
         case IDM_TRAY_RESTORE:
           RestoreFromTray();
@@ -1709,11 +1947,38 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             DoDelete();
             return 0;
           }
+          if (kd->wVKey == VK_LEFT && !g_showTasks) {
+            ShiftSelectedDay(-1);
+            return 0;
+          }
+          if (kd->wVKey == VK_RIGHT && !g_showTasks) {
+            ShiftSelectedDay(1);
+            return 0;
+          }
         }
         if (nm->code == LVN_ITEMCHANGED) {
           auto* lv = reinterpret_cast<LPNMLISTVIEW>(lParam);
           if (lv->uChanged & LVIF_STATE) UpdateActionButtons();
           return 0;
+        }
+        if (nm->code == NM_CUSTOMDRAW) {
+          auto* cd = reinterpret_cast<LPNMLVCUSTOMDRAW>(lParam);
+          if (cd->nmcd.dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
+          if (cd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
+            const int idx = (int)cd->nmcd.lItemlParam;
+            if (g_showTasks && idx >= 0 && idx < (int)g_tasks.size()) {
+              if (g_tasks[idx].IsCompleted()) {
+                cd->clrText = RGB(120, 120, 120);
+              } else if (IsTaskOverdue(g_tasks[idx])) {
+                cd->clrText = RGB(176, 32, 32);
+              } else if (g_tasks[idx].priority > 0 && g_tasks[idx].priority <= 3) {
+                cd->clrText = RGB(140, 70, 0);
+              }
+            } else if (!g_showTasks && idx >= 0 && idx < (int)g_events.size()) {
+              if (IsEventBeforeToday(g_events[idx])) cd->clrText = RGB(120, 120, 120);
+            }
+            return CDRF_DODEFAULT;
+          }
         }
       }
       if (nm->idFrom == IDC_MONTHCAL) {

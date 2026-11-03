@@ -586,6 +586,84 @@ std::wstring FormatDisplayDate(const std::wstring& iso, bool allDay) {
   return buf;
 }
 
+static int LocalDayNumber(const SYSTEMTIME& st) {
+  SYSTEMTIME noon = st;
+  noon.wHour = 12;
+  noon.wMinute = noon.wSecond = noon.wMilliseconds = 0;
+  SYSTEMTIME utc{};
+  FILETIME ft{};
+  if (!TzSpecificLocalTimeToSystemTime(nullptr, &noon, &utc) || !SystemTimeToFileTime(&utc, &ft)) {
+    return (int)st.wYear * 10000 + (int)st.wMonth * 100 + (int)st.wDay;
+  }
+  ULARGE_INTEGER u{};
+  u.LowPart = ft.dwLowDateTime;
+  u.HighPart = ft.dwHighDateTime;
+  return (int)(u.QuadPart / (86400ULL * 10000000ULL));
+}
+
+static const wchar_t* WeekdayShortEs(WORD dow) {
+  static const wchar_t* names[] = {L"dom", L"lun", L"mar", L"mié", L"jue", L"vie", L"sáb"};
+  if (dow > 6) return L"";
+  return names[dow];
+}
+
+std::wstring FormatFriendlyDate(const std::wstring& iso, bool allDay) {
+  SYSTEMTIME st{};
+  bool hasTime = false;
+  if (!IsoToLocalSystemTime(iso, st, hasTime)) return iso;
+  SYSTEMTIME today{};
+  GetLocalTime(&today);
+  const int diff = LocalDayNumber(st) - LocalDayNumber(today);
+
+  // Ensure wDayOfWeek is filled (ISO parse may leave it at 0).
+  {
+    SYSTEMTIME noon = st;
+    noon.wHour = 12;
+    noon.wMinute = noon.wSecond = noon.wMilliseconds = 0;
+    SYSTEMTIME utc{}, local{};
+    if (TzSpecificLocalTimeToSystemTime(nullptr, &noon, &utc) &&
+        SystemTimeToTzSpecificLocalTime(nullptr, &utc, &local)) {
+      st.wDayOfWeek = local.wDayOfWeek;
+    }
+  }
+
+  wchar_t timePart[16] = L"";
+  if (!allDay && hasTime) {
+    swprintf(timePart, 16, L" %02d:%02d", st.wHour, st.wMinute);
+  }
+
+  wchar_t buf[80];
+  if (diff == 0) {
+    swprintf(buf, 80, L"Hoy%s", timePart);
+    return buf;
+  }
+  if (diff == 1) {
+    swprintf(buf, 80, L"Mañana%s", timePart);
+    return buf;
+  }
+  if (diff == -1) {
+    swprintf(buf, 80, L"Ayer%s", timePart);
+    return buf;
+  }
+  if (diff > 1 && diff < 7) {
+    swprintf(buf, 80, L"%s %02d/%02d%s", WeekdayShortEs(st.wDayOfWeek), st.wDay, st.wMonth,
+             timePart);
+    return buf;
+  }
+  return FormatDisplayDate(iso, allDay);
+}
+
+bool IsTaskOverdue(const CalendarTask& task) {
+  if (task.IsCompleted() || task.dueIso.empty()) return false;
+  SYSTEMTIME due{}, today{};
+  bool hasTime = false;
+  if (!IsoToLocalSystemTime(task.dueIso, due, hasTime)) return false;
+  GetLocalTime(&today);
+  due.wHour = due.wMinute = due.wSecond = due.wMilliseconds = 0;
+  today.wHour = today.wMinute = today.wSecond = today.wMilliseconds = 0;
+  return LocalDayNumber(due) < LocalDayNumber(today);
+}
+
 static bool LocalSystemTimeToUtcUll(const SYSTEMTIME& local, ULONGLONG& out) {
   SYSTEMTIME utc{};
   FILETIME ft{};

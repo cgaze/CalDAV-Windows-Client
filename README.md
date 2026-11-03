@@ -40,7 +40,7 @@ Los artefactos compilados de esta rama están en `dist/`:
 
 1. Pulse **Conectar…**
 2. Indique URL CalDAV, usuario y contraseña **o** active **Modo demo (sin servidor)**
-3. Alterne **Eventos** / **Tareas** (Ctrl+1 / Ctrl+2). En eventos: calendario mensual a la izquierda (días con eventos en negrita; clic filtra el listado; **Hoy** / **Ver todos** / Esc); el listado a la derecha con cabecera de contexto; por defecto solo hoy en adelante (**Ver pasados**). Menú contextual y atajos: Ctrl+N, Entrar, Supr, F5. En tareas (VTODO): crear/editar/completar/eliminar; **Ver hechas** muestra u oculta completadas
+3. Alterne **Eventos** / **Tareas** (Ctrl+1 / Ctrl+2). En eventos: calendario a la izquierda (días con eventos en negrita; ◀/Hoy/▶ o clic filtra el día; **Ver todos** / Esc); listado a la derecha con búsqueda, fechas relativas («Hoy 14:00») y cabecera de contexto; por defecto solo hoy en adelante (**Ver pasados**). Menú contextual y atajos: Ctrl+N, Entrar, Supr, F5. En tareas (VTODO): crear/editar/completar/eliminar; vencidas en rojo; **Ver hechas** muestra u oculta completadas
 4. En el diálogo del evento: **Notificaciones** → Añadir / Editar / Eliminar avisos (VALARM)
 5. En **Opciones…**: bandeja del sistema y notificaciones de avisos VALARM
 

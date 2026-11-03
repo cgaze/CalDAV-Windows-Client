@@ -15,6 +15,8 @@ std::wstring Utf8ToWide(const std::string& s);
 std::string WideToUtf8(const std::wstring& s);
 std::wstring NewUid();
 std::wstring FormatDisplayDate(const std::wstring& iso, bool allDay);
+/** Compact relative label: «Hoy 14:00», «Mañana», «lun 03/11», etc. */
+std::wstring FormatFriendlyDate(const std::wstring& iso, bool allDay);
 
 /** Parse ISO (local or …Z) into a local SYSTEMTIME for UI controls. */
 bool IsoToLocalSystemTime(const std::wstring& iso, SYSTEMTIME& stLocal, bool& hasTime);
@@ -22,6 +24,8 @@ bool IsoToLocalSystemTime(const std::wstring& iso, SYSTEMTIME& stLocal, bool& ha
 std::wstring LocalSystemTimeToIso(const SYSTEMTIME& st, bool allDay);
 /** True if the event ends before local midnight today (all-day DTEND treated as exclusive). */
 bool IsEventBeforeToday(const CalendarEvent& ev);
+/** True if an incomplete task has a due date before local midnight today. */
+bool IsTaskOverdue(const CalendarTask& task);
 
 /** Human-readable label, e.g. "15 min antes", "1 hora antes". */
 std::wstring FormatAlarmLabel(const EventAlarm& alarm);

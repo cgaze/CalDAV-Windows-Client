@@ -68,6 +68,11 @@
 #define IDC_LIST_HEADER             2015
 #define IDC_BTN_TODAY               2016
 #define IDC_TOOL_SEP                2017
+#define IDC_SEARCH                  2018
+#define IDC_BTN_PREV_DAY            2019
+#define IDC_BTN_NEXT_DAY            2020
+#define IDC_EMPTY_HINT              2021
+#define IDC_SEARCH_LABEL            2022
 
 #define IDM_TRAY_RESTORE            4001
 #define IDM_TRAY_EXIT               4002
@@ -77,5 +82,6 @@
 #define IDM_CTX_DELETE              4103
 #define IDM_CTX_COMPLETE            4104
 #define IDM_CTX_REFRESH             4105
+#define IDM_CTX_TODAY               4106
 
 #define IDI_APP                     1
