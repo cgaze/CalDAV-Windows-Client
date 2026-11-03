@@ -32,6 +32,8 @@ struct ConnectionConfig {
   bool rememberPassword = true;
   // If true, closing the main window hides to the notification area instead of exiting.
   bool closeToTray = false;
+  // If true, fire Windows tray balloons for due VALARM reminders.
+  bool systemNotifications = true;
 };
 
 struct ConnectResult {

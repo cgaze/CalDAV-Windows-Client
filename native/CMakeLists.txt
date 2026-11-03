@@ -10,6 +10,7 @@ add_executable(ClienteCalDAV WIN32
   src/caldav.cpp
   src/demo.cpp
   src/credentials.cpp
+  src/notifications.cpp
   src/app.rc
 )
 

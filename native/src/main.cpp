@@ -11,6 +11,7 @@
 #include "caldav.h"
 #include "demo.h"
 #include "credentials.h"
+#include "notifications.h"
 
 #include <windows.h>
 #include <commctrl.h>
@@ -29,6 +30,8 @@
 namespace {
 
 constexpr UINT WM_TRAYICON = WM_APP + 1;
+constexpr UINT_PTR IDT_ALARM_CHECK = 1;
+constexpr UINT kAlarmCheckMs = 15000;
 
 HINSTANCE g_inst = nullptr;
 HWND g_main = nullptr;
@@ -41,17 +44,27 @@ CalDavClient g_client;
 std::vector<CalendarEvent> g_events;
 bool g_connected = false;
 bool g_trayVisible = false;
+bool g_trayPinnedForNotify = false;
 bool g_exitRequested = false;
 NOTIFYICONDATAW g_nid{};
+AlarmNotifier g_alarms;
 
-std::wstring SettingsPath() {
+std::wstring AppDataDir() {
   wchar_t path[MAX_PATH]{};
   if (FAILED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, path))) {
     GetTempPathW(MAX_PATH, path);
   }
   std::wstring dir = std::wstring(path) + L"\\ClienteCalDAV";
   CreateDirectoryW(dir.c_str(), nullptr);
-  return dir + L"\\settings.ini";
+  return dir;
+}
+
+std::wstring SettingsPath() {
+  return AppDataDir() + L"\\settings.ini";
+}
+
+std::wstring FiredAlarmsPath() {
+  return AppDataDir() + L"\\fired_alarms.txt";
 }
 
 void PersistPassword() {
@@ -72,6 +85,8 @@ void SaveSettings() {
   WritePrivateProfileStringW(L"conexion", L"recordar", g_cfg.rememberPassword ? L"1" : L"0",
                              path.c_str());
   WritePrivateProfileStringW(L"ui", L"bandeja", g_cfg.closeToTray ? L"1" : L"0", path.c_str());
+  WritePrivateProfileStringW(L"ui", L"notificaciones", g_cfg.systemNotifications ? L"1" : L"0",
+                             path.c_str());
   // Password goes to Windows Credential Manager, never to settings.ini.
   PersistPassword();
 }
@@ -91,6 +106,8 @@ void LoadSettings() {
   g_cfg.rememberPassword = (buf[0] == L'1');
   GetPrivateProfileStringW(L"ui", L"bandeja", L"0", buf, 1024, path.c_str());
   g_cfg.closeToTray = (buf[0] == L'1');
+  GetPrivateProfileStringW(L"ui", L"notificaciones", L"1", buf, 1024, path.c_str());
+  g_cfg.systemNotifications = (buf[0] == L'1');
 
   g_cfg.password.clear();
   if (g_cfg.rememberPassword && !g_cfg.demoMode && !g_cfg.username.empty()) {
@@ -102,10 +119,15 @@ void HideTrayIcon() {
   if (!g_trayVisible) return;
   Shell_NotifyIconW(NIM_DELETE, &g_nid);
   g_trayVisible = false;
+  g_trayPinnedForNotify = false;
 }
 
-void ShowTrayIcon() {
-  if (g_trayVisible || !g_main) return;
+void ShowTrayIcon(bool pinnedForNotify = false) {
+  if (!g_main) return;
+  if (g_trayVisible) {
+    if (pinnedForNotify) g_trayPinnedForNotify = true;
+    return;
+  }
   ZeroMemory(&g_nid, sizeof(g_nid));
   g_nid.cbSize = sizeof(g_nid);
   g_nid.hWnd = g_main;
@@ -115,14 +137,63 @@ void ShowTrayIcon() {
   g_nid.hIcon = LoadIconW(g_inst, MAKEINTRESOURCEW(IDI_APP));
   if (!g_nid.hIcon) g_nid.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
   lstrcpynW(g_nid.szTip, L"Cliente CalDAV", ARRAYSIZE(g_nid.szTip));
-  if (Shell_NotifyIconW(NIM_ADD, &g_nid)) g_trayVisible = true;
+  if (Shell_NotifyIconW(NIM_ADD, &g_nid)) {
+    g_nid.uVersion = NOTIFYICON_VERSION_4;
+    Shell_NotifyIconW(NIM_SETVERSION, &g_nid);
+    g_trayVisible = true;
+    g_trayPinnedForNotify = pinnedForNotify;
+  }
+}
+
+void SyncTrayForNotifications() {
+  if (g_cfg.systemNotifications) {
+    ShowTrayIcon(true);
+  } else if (g_trayPinnedForNotify && IsWindowVisible(g_main)) {
+    HideTrayIcon();
+  }
+}
+
+void ShowBalloonNotification(const std::wstring& title, const std::wstring& body) {
+  // Visible toast — tray balloons are often suppressed on Windows 10/11.
+  ShowDesktopToast(g_inst, g_main, title, body);
+
+  ShowTrayIcon(true);
+  if (!g_trayVisible) return;
+  g_nid.uFlags = NIF_INFO | NIF_MESSAGE | NIF_ICON | NIF_TIP;
+  g_nid.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+  lstrcpynW(g_nid.szInfoTitle, title.c_str(), ARRAYSIZE(g_nid.szInfoTitle));
+  lstrcpynW(g_nid.szInfo, body.c_str(), ARRAYSIZE(g_nid.szInfo));
+  Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+}
+
+void CheckDueAlarms() {
+  if (!g_cfg.systemNotifications || !g_connected || g_events.empty()) return;
+  auto due = g_alarms.CollectDue(g_events);
+  // Stagger multiple toasts slightly via sequential show (each is independent HWND).
+  int offsetY = 0;
+  for (const auto& d : due) {
+    ShowBalloonNotification(d.title, d.body);
+    g_alarms.MarkFired(d.key);
+    (void)offsetY;
+  }
+  if (!due.empty()) {
+    g_alarms.SaveFired(FiredAlarmsPath());
+    if (g_status) {
+      std::wstring msg = L"Aviso: " + due.front().title;
+      SetWindowTextW(g_status, msg.c_str());
+    }
+  }
 }
 
 void RestoreFromTray() {
-  HideTrayIcon();
   ShowWindow(g_main, SW_SHOW);
   ShowWindow(g_main, SW_RESTORE);
   SetForegroundWindow(g_main);
+  if (!g_cfg.systemNotifications) {
+    HideTrayIcon();
+  } else {
+    g_trayPinnedForNotify = true;
+  }
 }
 
 void RequestExit() {
@@ -228,6 +299,7 @@ void LoadEvents() {
       }
     }
     RefreshList();
+    CheckDueAlarms();
   } catch (const std::exception& ex) {
     MessageBoxA(g_main, ex.what(), "Error", MB_ICONERROR);
   }
@@ -552,6 +624,8 @@ INT_PTR CALLBACK OptionsDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM) {
     case WM_INITDIALOG:
       CheckDlgButton(hwnd, IDC_OPT_CLOSE_TO_TRAY,
                      g_cfg.closeToTray ? BST_CHECKED : BST_UNCHECKED);
+      CheckDlgButton(hwnd, IDC_OPT_SYSTEM_NOTIFY,
+                     g_cfg.systemNotifications ? BST_CHECKED : BST_UNCHECKED);
       return TRUE;
     case WM_COMMAND: {
       const int id = LOWORD(wParam);
@@ -561,8 +635,12 @@ INT_PTR CALLBACK OptionsDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM) {
       }
       if (id == IDC_OPT_OK || id == IDOK) {
         g_cfg.closeToTray = IsDlgButtonChecked(hwnd, IDC_OPT_CLOSE_TO_TRAY) == BST_CHECKED;
+        g_cfg.systemNotifications =
+            IsDlgButtonChecked(hwnd, IDC_OPT_SYSTEM_NOTIFY) == BST_CHECKED;
         SaveSettings();
-        if (!g_cfg.closeToTray && g_trayVisible && IsWindowVisible(g_main)) {
+        SyncTrayForNotifications();
+        if (!g_cfg.closeToTray && !g_cfg.systemNotifications && g_trayVisible &&
+            IsWindowVisible(g_main)) {
           HideTrayIcon();
         }
         EndDialog(hwnd, IDOK);
@@ -594,6 +672,7 @@ void DoNew() {
   swprintf(buf, 40, L"%04d-%02d-%02dT%02d:00", st.wYear, st.wMonth, st.wDay,
            (st.wHour + 2) % 24);
   ev.endIso = buf;
+  ev.alarms.push_back(EventAlarm{15, L""});
 
   EventDlgData data{&ev, true};
   if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_EVENT), g_main, EventDlgProc, (LPARAM)&data) !=
@@ -742,8 +821,15 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
           (LPARAM)font);
 
       Layout(hwnd);
+      SetTimer(hwnd, IDT_ALARM_CHECK, kAlarmCheckMs, nullptr);
       return 0;
     }
+    case WM_TIMER:
+      if (wParam == IDT_ALARM_CHECK) {
+        CheckDueAlarms();
+        return 0;
+      }
+      break;
     case WM_SIZE:
       Layout(hwnd);
       return 0;
@@ -801,7 +887,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_CLOSE:
       if (!g_exitRequested && g_cfg.closeToTray) {
         ShowWindow(hwnd, SW_HIDE);
-        ShowTrayIcon();
+        ShowTrayIcon(g_cfg.systemNotifications);
         SetStatus(L"En bandeja del sistema. Clic en el icono para restaurar o salir.");
         return 0;
       }
@@ -809,6 +895,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       DestroyWindow(hwnd);
       return 0;
     case WM_DESTROY:
+      KillTimer(hwnd, IDT_ALARM_CHECK);
       HideTrayIcon();
       PostQuitMessage(0);
       return 0;
@@ -825,6 +912,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
   InitCommonControlsEx(&icc);
 
   LoadSettings();
+  g_alarms.LoadFired(FiredAlarmsPath());
 
   WNDCLASSEXW wc{sizeof(wc)};
   wc.style = CS_HREDRAW | CS_VREDRAW;
@@ -842,6 +930,7 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
                            nullptr, nullptr, hInstance, nullptr);
   ShowWindow(g_main, nCmdShow);
   UpdateWindow(g_main);
+  SyncTrayForNotifications();
 
   // Reuse saved session when possible; otherwise open the connection dialog.
   const bool canAutoDemo = g_cfg.demoMode;

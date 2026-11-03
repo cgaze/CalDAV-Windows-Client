@@ -8,7 +8,7 @@ LIBS     := -lwinhttp -lcomctl32 -lshell32 -lgdi32 -luser32 -lole32 -luuid -ladv
 BUILD    := build-mingw
 OUT      := $(BUILD)/ClienteCalDAV.exe
 
-SRCS := src/main.cpp src/ical.cpp src/caldav.cpp src/demo.cpp src/credentials.cpp
+SRCS := src/main.cpp src/ical.cpp src/caldav.cpp src/demo.cpp src/credentials.cpp src/notifications.cpp
 OBJS := $(SRCS:src/%.cpp=$(BUILD)/%.o)
 RES  := $(BUILD)/app.res
 

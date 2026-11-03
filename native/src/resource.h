@@ -16,6 +16,7 @@
 #define IDC_OPT_CLOSE_TO_TRAY       1301
 #define IDC_OPT_OK                  1302
 #define IDC_OPT_CANCEL              1303
+#define IDC_OPT_SYSTEM_NOTIFY       1304
 
 #define IDC_EV_TITLE                1101
 #define IDC_EV_START_DATE           1102

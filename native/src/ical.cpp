@@ -439,7 +439,8 @@ std::wstring LocalSystemTimeToIso(const SYSTEMTIME& st, bool allDay) {
 std::wstring FormatDisplayDate(const std::wstring& iso, bool allDay) {
   SYSTEMTIME st{};
   bool hasTime = false;
-  if (!ParseIso(iso, st, hasTime)) return iso;
+  // Always show local wall time (ISO from CalDAV is often …Z / UTC).
+  if (!IsoToLocalSystemTime(iso, st, hasTime)) return iso;
   wchar_t buf[64];
   if (allDay || !hasTime) {
     swprintf(buf, 64, L"%02d/%02d/%04d", st.wDay, st.wMonth, st.wYear);

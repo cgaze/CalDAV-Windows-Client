@@ -42,7 +42,7 @@ Los artefactos compilados de esta rama están en `dist/`:
 2. Indique URL CalDAV, usuario y contraseña **o** active **Modo demo (sin servidor)**
 3. Gestione eventos con **Nuevo evento**, **Editar** y **Eliminar** (doble clic también edita). Inicio/fin se eligen con calendario y reloj nativos (o «Todo el día»)
 4. En el diálogo del evento: **Notificaciones** → Añadir / Editar / Eliminar avisos (VALARM: minutos, horas o días antes del inicio)
-5. En **Opciones…** puede activar *Al cerrar, minimizar a la bandeja del sistema* (restaurar o salir desde el icono)
+5. En **Opciones…** puede activar *Al cerrar, minimizar a la bandeja del sistema* y las *Notificaciones de sistema* (avisos Windows según los VALARM del evento)
 
 La URL y el usuario se guardan en `%APPDATA%\ClienteCalDAV\settings.ini`. La contraseña se guarda de forma segura en el **Administrador de credenciales de Windows** (cifrada por el sistema, nunca en texto claro en el INI), si marca «Recordar contraseña».
 
