@@ -23,6 +23,8 @@
 #include <vector>
 #include <memory>
 #include <stdexcept>
+#include <algorithm>
+#include <cwctype>
 
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "winhttp.lib")
@@ -34,6 +36,7 @@ namespace {
 
 constexpr UINT WM_TRAYICON = WM_APP + 1;
 constexpr UINT_PTR IDT_ALARM_CHECK = 1;
+constexpr UINT_PTR IDT_AUTO_REFRESH = 2;
 constexpr UINT kAlarmCheckMs = 15000;
 
 HINSTANCE g_inst = nullptr;
@@ -67,6 +70,9 @@ constexpr int kMaxVisibleEvents = 100;
 bool g_trayVisible = false;
 bool g_trayPinnedForNotify = false;
 bool g_exitRequested = false;
+bool g_ignoreCheckNotify = false;
+int g_taskSortCol = 1;   // default: due date
+bool g_taskSortAsc = true;
 NOTIFYICONDATAW g_nid{};
 AlarmNotifier g_alarms;
 
@@ -108,6 +114,11 @@ void SaveSettings() {
   WritePrivateProfileStringW(L"ui", L"bandeja", g_cfg.closeToTray ? L"1" : L"0", path.c_str());
   WritePrivateProfileStringW(L"ui", L"notificaciones", g_cfg.systemNotifications ? L"1" : L"0",
                              path.c_str());
+  WritePrivateProfileStringW(L"ui", L"refresco",
+                             std::to_wstring(g_cfg.autoRefreshMinutes).c_str(), path.c_str());
+  WritePrivateProfileStringW(L"ui", L"task_sort_col", std::to_wstring(g_taskSortCol).c_str(),
+                             path.c_str());
+  WritePrivateProfileStringW(L"ui", L"task_sort_asc", g_taskSortAsc ? L"1" : L"0", path.c_str());
   // Password goes to Windows Credential Manager, never to settings.ini.
   PersistPassword();
 }
@@ -129,6 +140,14 @@ void LoadSettings() {
   g_cfg.closeToTray = (buf[0] == L'1');
   GetPrivateProfileStringW(L"ui", L"notificaciones", L"1", buf, 1024, path.c_str());
   g_cfg.systemNotifications = (buf[0] == L'1');
+  g_cfg.autoRefreshMinutes =
+      (int)GetPrivateProfileIntW(L"ui", L"refresco", 5, path.c_str());
+  if (g_cfg.autoRefreshMinutes < 0) g_cfg.autoRefreshMinutes = 0;
+  if (g_cfg.autoRefreshMinutes > 120) g_cfg.autoRefreshMinutes = 120;
+  g_taskSortCol = (int)GetPrivateProfileIntW(L"ui", L"task_sort_col", 1, path.c_str());
+  if (g_taskSortCol < 0 || g_taskSortCol > 3) g_taskSortCol = 1;
+  GetPrivateProfileStringW(L"ui", L"task_sort_asc", L"1", buf, 1024, path.c_str());
+  g_taskSortAsc = (buf[0] == L'1');
 
   g_cfg.password.clear();
   if (g_cfg.rememberPassword && !g_cfg.demoMode && !g_cfg.username.empty()) {
@@ -249,6 +268,122 @@ void SetStatus(const std::wstring& text) {
 int SelectedIndex();
 void RefreshList();
 void Layout(HWND hwnd);
+void LoadEvents(bool quiet = false);
+void LoadTasks(bool quiet = false);
+std::wstring ToLowerCopy(std::wstring s);
+
+void ArmAutoRefreshTimer() {
+  if (!g_main) return;
+  KillTimer(g_main, IDT_AUTO_REFRESH);
+  if (g_cfg.autoRefreshMinutes <= 0) return;
+  const UINT ms = (UINT)g_cfg.autoRefreshMinutes * 60u * 1000u;
+  SetTimer(g_main, IDT_AUTO_REFRESH, ms, nullptr);
+}
+
+void OnAutoRefreshTick() {
+  if (!g_connected) return;
+  if (g_showTasks)
+    LoadTasks(true);
+  else
+    LoadEvents(true);
+  SetStatus(L"Actualizado automáticamente.");
+}
+
+void UpdateListExStyles() {
+  if (!g_list) return;
+  DWORD ex = LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP;
+  if (g_showTasks) ex |= LVS_EX_CHECKBOXES;
+  ListView_SetExtendedListViewStyle(g_list, ex);
+}
+
+int TaskStatusSortKey(const CalendarTask& t) {
+  if (t.IsCompleted()) return 3;
+  if (IsTaskOverdue(t)) return 2;
+  if (t.status == L"IN-PROCESS") return 1;
+  if (t.status == L"CANCELLED") return 4;
+  return 0;  // pending
+}
+
+bool CompareTasksForSort(int ia, int ib) {
+  const CalendarTask& a = g_tasks[ia];
+  const CalendarTask& b = g_tasks[ib];
+  int cmp = 0;
+  switch (g_taskSortCol) {
+    case 0: {  // title
+      std::wstring ta = ToLowerCopy(a.title);
+      std::wstring tb = ToLowerCopy(b.title);
+      if (ta < tb)
+        cmp = -1;
+      else if (ta > tb)
+        cmp = 1;
+      break;
+    }
+    case 1: {  // due — empty last
+      const bool ae = a.dueIso.empty();
+      const bool be = b.dueIso.empty();
+      if (ae != be)
+        cmp = ae ? 1 : -1;
+      else if (a.dueIso < b.dueIso)
+        cmp = -1;
+      else if (a.dueIso > b.dueIso)
+        cmp = 1;
+      break;
+    }
+    case 2: {  // status
+      const int ka = TaskStatusSortKey(a);
+      const int kb = TaskStatusSortKey(b);
+      if (ka < kb)
+        cmp = -1;
+      else if (ka > kb)
+        cmp = 1;
+      break;
+    }
+    case 3: {  // priority — 0 undefined last; lower number = higher priority
+      const int pa = a.priority <= 0 ? 99 : a.priority;
+      const int pb = b.priority <= 0 ? 99 : b.priority;
+      if (pa < pb)
+        cmp = -1;
+      else if (pa > pb)
+        cmp = 1;
+      break;
+    }
+    default:
+      break;
+  }
+  if (cmp == 0) {
+    if (a.uid < b.uid) cmp = -1;
+    else if (a.uid > b.uid) cmp = 1;
+  }
+  return g_taskSortAsc ? (cmp < 0) : (cmp > 0);
+}
+
+void UpdateTaskSortHeaderArrows() {
+  if (!g_list || !g_showTasks) return;
+  HWND hdr = ListView_GetHeader(g_list);
+  if (!hdr) return;
+  const int n = Header_GetItemCount(hdr);
+  for (int i = 0; i < n; ++i) {
+    HDITEMW hi{};
+    hi.mask = HDI_FORMAT;
+    Header_GetItem(hdr, i, &hi);
+    hi.fmt &= ~(HDF_SORTUP | HDF_SORTDOWN);
+    if (i == g_taskSortCol) hi.fmt |= (g_taskSortAsc ? HDF_SORTUP : HDF_SORTDOWN);
+    Header_SetItem(hdr, i, &hi);
+  }
+}
+
+void OnTaskColumnClick(int col) {
+  if (col < 0 || col > 3) return;
+  if (g_taskSortCol == col) {
+    g_taskSortAsc = !g_taskSortAsc;
+  } else {
+    g_taskSortCol = col;
+    // Priority: default descending so high priority (1) shows first.
+    g_taskSortAsc = (col != 3);
+  }
+  SaveSettings();
+  RefreshList();
+}
 
 void FormatDayLabel(const SYSTEMTIME& st, wchar_t* out, size_t cch) {
   swprintf(out, cch, L"%02d/%02d/%04d", st.wDay, st.wMonth, st.wYear);
@@ -529,6 +664,7 @@ void UpdateMonthCalDayState() {
 
 void SetupListColumns() {
   if (!g_list) return;
+  UpdateListExStyles();
   while (ListView_DeleteColumn(g_list, 0)) {
   }
   LVCOLUMNW col{};
@@ -637,6 +773,8 @@ void RefreshList() {
   int hidden = 0;
 
   if (g_showTasks) {
+    std::vector<int> indices;
+    indices.reserve(g_tasks.size());
     for (int i = 0; i < (int)g_tasks.size(); ++i) {
       const auto& t = g_tasks[i];
       if (t.IsCompleted() && !g_showCompletedTasks) {
@@ -644,6 +782,13 @@ void RefreshList() {
         continue;
       }
       if (!MatchesSearch(t.title + L" " + t.description)) continue;
+      indices.push_back(i);
+    }
+    std::sort(indices.begin(), indices.end(), CompareTasksForSort);
+
+    g_ignoreCheckNotify = true;
+    for (int i : indices) {
+      const auto& t = g_tasks[i];
       LVITEMW item{};
       item.mask = LVIF_TEXT | LVIF_PARAM;
       item.iItem = row;
@@ -657,9 +802,12 @@ void RefreshList() {
       ListView_SetItemText(g_list, row, 1, const_cast<LPWSTR>(due.c_str()));
       ListView_SetItemText(g_list, row, 2, const_cast<LPWSTR>(st.c_str()));
       ListView_SetItemText(g_list, row, 3, const_cast<LPWSTR>(pr.c_str()));
+      ListView_SetCheckState(g_list, row, t.IsCompleted());
       ++row;
       ++visible;
     }
+    g_ignoreCheckNotify = false;
+    UpdateTaskSortHeaderArrows();
     UpdateListHeader(visible);
     UpdateEmptyHint(visible);
     RestoreSelectionUid();
@@ -759,24 +907,24 @@ std::wstring RangeEnd() {
   return buf;
 }
 
-void LoadTasks() {
+void LoadTasks(bool quiet) {
   try {
     if (g_cfg.demoMode) {
       if (!g_demo) g_demo = std::make_unique<DemoStore>();
       g_tasks = g_demo->ListTasks();
     } else {
       g_tasks = g_client.ListTasks(g_cfg);
-      if (g_tasks.empty() && !g_client.LastError().empty()) {
+      if (!quiet && g_tasks.empty() && !g_client.LastError().empty()) {
         MessageBoxW(g_main, g_client.LastError().c_str(), L"Tareas", MB_ICONINFORMATION);
       }
     }
     RefreshList();
   } catch (const std::exception& ex) {
-    MessageBoxA(g_main, ex.what(), "Error al cargar tareas", MB_ICONERROR);
+    if (!quiet) MessageBoxA(g_main, ex.what(), "Error al cargar tareas", MB_ICONERROR);
   }
 }
 
-void LoadEvents() {
+void LoadEvents(bool quiet) {
   try {
     if (g_cfg.demoMode) {
       if (!g_demo) g_demo = std::make_unique<DemoStore>();
@@ -791,7 +939,7 @@ void LoadEvents() {
         std::wstring msg = g_client.LastError();
         if (msg.empty())
           msg = L"No hay eventos en el rango actual (−30 / +90 días) en:\n" + g_cfg.calendarUrl;
-        MessageBoxW(g_main, msg.c_str(), L"Sin eventos", MB_ICONINFORMATION);
+        if (!quiet) MessageBoxW(g_main, msg.c_str(), L"Sin eventos", MB_ICONINFORMATION);
         SetStatus(L"0 eventos — " + g_cfg.calendarUrl);
       } else {
         SetStatus(L"Conectado («" +
@@ -805,7 +953,7 @@ void LoadEvents() {
     RefreshList();
     CheckDueAlarms();
   } catch (const std::exception& ex) {
-    MessageBoxA(g_main, ex.what(), "Error", MB_ICONERROR);
+    if (!quiet) MessageBoxA(g_main, ex.what(), "Error", MB_ICONERROR);
   }
 }
 
@@ -1269,6 +1417,7 @@ INT_PTR CALLBACK EventDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 void DoConnect() {
   if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_CONNECT), g_main, ConnectDlgProc, 0) == IDOK) {
     LoadEvents();
+    ArmAutoRefreshTimer();
   }
 }
 
@@ -1372,16 +1521,31 @@ INT_PTR CALLBACK TaskDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
   return FALSE;
 }
 
+void SyncOptionsRefreshControls(HWND hwnd) {
+  const bool on = IsDlgButtonChecked(hwnd, IDC_OPT_AUTO_REFRESH) == BST_CHECKED;
+  EnableWindow(GetDlgItem(hwnd, IDC_OPT_REFRESH_MINUTES), on);
+}
+
 INT_PTR CALLBACK OptionsDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM) {
   switch (msg) {
-    case WM_INITDIALOG:
+    case WM_INITDIALOG: {
       CheckDlgButton(hwnd, IDC_OPT_CLOSE_TO_TRAY,
                      g_cfg.closeToTray ? BST_CHECKED : BST_UNCHECKED);
       CheckDlgButton(hwnd, IDC_OPT_SYSTEM_NOTIFY,
                      g_cfg.systemNotifications ? BST_CHECKED : BST_UNCHECKED);
+      const bool autoOn = g_cfg.autoRefreshMinutes > 0;
+      CheckDlgButton(hwnd, IDC_OPT_AUTO_REFRESH, autoOn ? BST_CHECKED : BST_UNCHECKED);
+      SetDlgItemInt(hwnd, IDC_OPT_REFRESH_MINUTES,
+                    (UINT)(autoOn ? g_cfg.autoRefreshMinutes : 5), FALSE);
+      SyncOptionsRefreshControls(hwnd);
       return TRUE;
+    }
     case WM_COMMAND: {
       const int id = LOWORD(wParam);
+      if (id == IDC_OPT_AUTO_REFRESH && HIWORD(wParam) == BN_CLICKED) {
+        SyncOptionsRefreshControls(hwnd);
+        return TRUE;
+      }
       if (id == IDC_OPT_CANCEL || id == IDCANCEL) {
         EndDialog(hwnd, IDCANCEL);
         return TRUE;
@@ -1390,7 +1554,20 @@ INT_PTR CALLBACK OptionsDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM) {
         g_cfg.closeToTray = IsDlgButtonChecked(hwnd, IDC_OPT_CLOSE_TO_TRAY) == BST_CHECKED;
         g_cfg.systemNotifications =
             IsDlgButtonChecked(hwnd, IDC_OPT_SYSTEM_NOTIFY) == BST_CHECKED;
+        if (IsDlgButtonChecked(hwnd, IDC_OPT_AUTO_REFRESH) == BST_CHECKED) {
+          BOOL ok = FALSE;
+          UINT mins = GetDlgItemInt(hwnd, IDC_OPT_REFRESH_MINUTES, &ok, FALSE);
+          if (!ok || mins < 1 || mins > 120) {
+            MessageBoxW(hwnd, L"Indique un intervalo entre 1 y 120 minutos.", L"Opciones",
+                        MB_ICONINFORMATION);
+            return TRUE;
+          }
+          g_cfg.autoRefreshMinutes = (int)mins;
+        } else {
+          g_cfg.autoRefreshMinutes = 0;
+        }
         SaveSettings();
+        ArmAutoRefreshTimer();
         SyncTrayForNotifications();
         if (!g_cfg.closeToTray && !g_cfg.systemNotifications && g_trayVisible &&
             IsWindowVisible(g_main)) {
@@ -1557,20 +1734,16 @@ void DoDelete() {
   }
 }
 
-void DoCompleteTask() {
-  if (!g_showTasks) return;
-  int idx = SelectedIndex();
-  if (idx < 0) {
-    MessageBoxW(g_main, L"Seleccione una tarea.", L"Completar", MB_ICONINFORMATION);
-    return;
-  }
+void SetTaskCompleted(int idx, bool completed) {
+  if (!g_showTasks || idx < 0 || idx >= (int)g_tasks.size()) return;
   CalendarTask task = g_tasks[idx];
-  if (task.IsCompleted()) {
-    task.status = L"NEEDS-ACTION";
-    task.percentComplete = 0;
-  } else {
+  if (task.IsCompleted() == completed) return;
+  if (completed) {
     task.status = L"COMPLETED";
     task.percentComplete = 100;
+  } else {
+    task.status = L"NEEDS-ACTION";
+    task.percentComplete = 0;
   }
   try {
     if (g_cfg.demoMode)
@@ -1578,10 +1751,21 @@ void DoCompleteTask() {
     else
       g_client.UpdateTask(g_cfg, task);
     LoadTasks();
-    SetStatus(task.IsCompleted() ? L"Tarea completada." : L"Tarea marcada como pendiente.");
+    SetStatus(completed ? L"Tarea completada." : L"Tarea marcada como pendiente.");
   } catch (const std::exception& ex) {
     MessageBoxA(g_main, ex.what(), "Error al completar", MB_ICONERROR);
+    RefreshList();  // restore checkbox state on failure
   }
+}
+
+void DoCompleteTask() {
+  if (!g_showTasks) return;
+  int idx = SelectedIndex();
+  if (idx < 0) {
+    MessageBoxW(g_main, L"Seleccione una tarea.", L"Completar", MB_ICONINFORMATION);
+    return;
+  }
+  SetTaskCompleted(idx, !g_tasks[idx].IsCompleted());
 }
 
 void Layout(HWND hwnd) {
@@ -1827,8 +2011,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                                WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL |
                                    LVS_SHOWSELALWAYS | WS_TABSTOP,
                                0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)IDC_LIST, g_inst, nullptr);
-      ListView_SetExtendedListViewStyle(g_list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER |
-                                                    LVS_EX_LABELTIP);
+      UpdateListExStyles();
       SetupListColumns();
 
       g_emptyHint = CreateWindowW(L"STATIC", L"", WS_CHILD | SS_CENTER | SS_NOPREFIX, 0, 0, 0, 0,
@@ -1911,11 +2094,16 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       UpdateEmptyHint(0);
       Layout(hwnd);
       SetTimer(hwnd, IDT_ALARM_CHECK, kAlarmCheckMs, nullptr);
+      ArmAutoRefreshTimer();
       return 0;
     }
     case WM_TIMER:
       if (wParam == IDT_ALARM_CHECK) {
         CheckDueAlarms();
+        return 0;
+      }
+      if (wParam == IDT_AUTO_REFRESH) {
+        OnAutoRefreshTick();
         return 0;
       }
       break;
@@ -2031,9 +2219,25 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
           }
         }
+        if (nm->code == LVN_COLUMNCLICK) {
+          auto* lv = reinterpret_cast<LPNMLISTVIEW>(lParam);
+          if (g_showTasks) OnTaskColumnClick(lv->iSubItem);
+          return 0;
+        }
         if (nm->code == LVN_ITEMCHANGED) {
           auto* lv = reinterpret_cast<LPNMLISTVIEW>(lParam);
-          if (lv->uChanged & LVIF_STATE) UpdateActionButtons();
+          if (lv->uChanged & LVIF_STATE) {
+            UpdateActionButtons();
+            if (g_showTasks && !g_ignoreCheckNotify) {
+              const UINT oldCheck = (lv->uOldState & LVIS_STATEIMAGEMASK);
+              const UINT newCheck = (lv->uNewState & LVIS_STATEIMAGEMASK);
+              if (oldCheck != newCheck && newCheck != 0) {
+                const int idx = (int)lv->lParam;
+                const bool checked = ListView_GetCheckState(g_list, lv->iItem) != FALSE;
+                SetTaskCompleted(idx, checked);
+              }
+            }
+          }
           return 0;
         }
         if (nm->code == NM_CUSTOMDRAW) {
@@ -2103,6 +2307,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       return 0;
     case WM_DESTROY:
       KillTimer(hwnd, IDT_ALARM_CHECK);
+      KillTimer(hwnd, IDT_AUTO_REFRESH);
       HideTrayIcon();
       if (g_uiFont) {
         DeleteObject(g_uiFont);

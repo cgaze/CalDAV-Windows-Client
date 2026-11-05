@@ -52,6 +52,8 @@ struct ConnectionConfig {
   bool closeToTray = false;
   // If true, fire Windows tray balloons for due VALARM reminders.
   bool systemNotifications = true;
+  // Auto-sync interval in minutes; 0 = disabled. Default 5.
+  int autoRefreshMinutes = 5;
 };
 
 struct ConnectResult {

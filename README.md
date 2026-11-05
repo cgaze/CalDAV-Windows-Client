@@ -9,6 +9,8 @@ Interfaz en español. Incluye **modo demo** (sin servidor) para probar la UI off
 - Conexión a servidor CalDAV (URL, usuario, contraseña) con aviso si usa HTTP
 - Eventos y tareas (VTODO): listar / crear / editar / eliminar
 - Calendario mensual + listado de próximos eventos (límite 100)
+- **Actualización automática** configurable (Opciones: cada N minutos, o desactivada)
+- En tareas: **ordenación por columnas** (clic en cabecera) y **checkbox** para completar/reabrir
 - Protocolo CalDAV vía **WinHTTP** (PROPFIND, REPORT, PUT, DELETE) + iCalendar propio
 - Contraseña en Credential Manager; notificaciones VALARM opcionales
 - Aspecto nativo de Windows (Common Controls v6 / Segoe UI)
@@ -42,9 +44,9 @@ Los artefactos compilados de esta rama están en `dist/`:
 
 1. Pulse **Conectar…**
 2. Indique URL CalDAV, usuario y contraseña **o** active **Modo demo (sin servidor)**
-3. Alterne **Eventos** / **Tareas** (Ctrl+1 / Ctrl+2). En eventos: calendario a la izquierda (días con eventos en negrita; ◀/Hoy/▶ eligen la fecha de «Nuevo evento»); listado a la derecha con todos los próximos (máx. 100), búsqueda y fechas relativas; por defecto solo hoy en adelante (**Ver pasados**). Menú contextual y atajos: Ctrl+N, Entrar, Supr, F5, Esc limpia búsqueda. En tareas (VTODO): crear/editar/completar/eliminar; vencidas en rojo; **Ver hechas** muestra u oculta completadas
+3. Alterne **Eventos** / **Tareas** (Ctrl+1 / Ctrl+2). En eventos: calendario a la izquierda (días con eventos en negrita; ◀/Hoy/▶ eligen la fecha de «Nuevo evento»); listado a la derecha con todos los próximos (máx. 100), búsqueda y fechas relativas; por defecto solo hoy en adelante (**Ver pasados**). Menú contextual y atajos: Ctrl+N, Entrar, Supr, F5, Esc limpia búsqueda. En tareas (VTODO): crear/editar/completar/eliminar; clic en cabeceras para ordenar; checkbox o **Completar/Reabrir** para el estado; vencidas en rojo; **Ver hechas** muestra u oculta completadas
 4. En el diálogo del evento: **Notificaciones** → Añadir / Editar / Eliminar avisos (VALARM)
-5. En **Opciones…**: bandeja del sistema y notificaciones de avisos VALARM
+5. En **Opciones…**: bandeja del sistema, notificaciones VALARM y refresco automático del calendario/tareas (cada 1–120 minutos, o desactivado)
 
 La URL y el usuario se guardan en `%APPDATA%\ClienteCalDAV\settings.ini`. La contraseña se guarda de forma segura en el **Administrador de credenciales de Windows** (cifrada por el sistema, nunca en texto claro en el INI), si marca «Recordar contraseña». Más detalle en [SECURITY.md](SECURITY.md).
 

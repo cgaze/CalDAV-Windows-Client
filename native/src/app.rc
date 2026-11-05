@@ -70,7 +70,7 @@ BEGIN
     PUSHBUTTON      "Cancelar", IDC_AL_CANCEL, 198, 96, 60, 16
 END
 
-IDD_OPTIONS DIALOG 0, 0, 320, 150
+IDD_OPTIONS DIALOG 0, 0, 320, 210
 STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Opciones"
 FONT 9, "Segoe UI"
@@ -79,8 +79,13 @@ BEGIN
     LTEXT           "Con esta opción, la X oculta la ventana. Restaure o salga desde el icono de la bandeja.", -1, 12, 30, 296, 24
     CONTROL         "Notificaciones de sistema (avisos VALARM)", IDC_OPT_SYSTEM_NOTIFY, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 12, 60, 296, 12
     LTEXT           "Muestra un aviso de Windows cuando llega la hora de una notificación del evento.", -1, 12, 76, 296, 24
-    DEFPUSHBUTTON   "Aceptar", IDC_OPT_OK, 170, 120, 60, 16
-    PUSHBUTTON      "Cancelar", IDC_OPT_CANCEL, 238, 120, 60, 16
+    CONTROL         "Actualizar automáticamente", IDC_OPT_AUTO_REFRESH, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 12, 110, 160, 12
+    LTEXT           "cada", -1, 180, 112, 24, 10
+    EDITTEXT        IDC_OPT_REFRESH_MINUTES, 208, 110, 36, 14, ES_NUMBER | ES_AUTOHSCROLL
+    LTEXT           "minutos (1–120)", -1, 250, 112, 60, 10
+    LTEXT           "Recarga eventos o tareas desde el servidor (o demo) en segundo plano.", -1, 12, 130, 296, 20
+    DEFPUSHBUTTON   "Aceptar", IDC_OPT_OK, 170, 180, 60, 16
+    PUSHBUTTON      "Cancelar", IDC_OPT_CANCEL, 238, 180, 60, 16
 END
 
 IDD_TASK DIALOG 0, 0, 360, 220
