@@ -1,9 +1,11 @@
 #include "ical.h"
 
 #include <cctype>
+#include <cstring>
 #include <cwctype>
 #include <random>
 #include <sstream>
+#include <string>
 #include <windows.h>
 
 std::wstring Utf8ToWide(const std::string& s) {
@@ -104,6 +106,202 @@ static std::wstring UnescapeText(const std::wstring& v) {
     }
   }
   return out;
+}
+
+static int HexNibble(unsigned char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  return -1;
+}
+
+static std::string UrlDecodeUtf8(const std::string& in) {
+  std::string out;
+  out.reserve(in.size());
+  for (size_t i = 0; i < in.size(); ++i) {
+    if (in[i] == '%' && i + 2 < in.size()) {
+      const int hi = HexNibble((unsigned char)in[i + 1]);
+      const int lo = HexNibble((unsigned char)in[i + 2]);
+      if (hi >= 0 && lo >= 0) {
+        out.push_back((char)((hi << 4) | lo));
+        i += 2;
+        continue;
+      }
+    }
+    if (in[i] == '+')
+      out.push_back(' ');
+    else
+      out.push_back(in[i]);
+  }
+  return out;
+}
+
+static bool StartsWithI(const std::string& s, const char* prefix) {
+  for (size_t i = 0; prefix[i]; ++i) {
+    if (i >= s.size()) return false;
+    const unsigned char a = (unsigned char)s[i];
+    const unsigned char b = (unsigned char)prefix[i];
+    if (tolower(a) != tolower(b)) return false;
+  }
+  return true;
+}
+
+static bool IsHtmlPayload(const std::string& media) {
+  // media like "text/html" or "text/html;charset=utf-8"
+  return StartsWithI(media, "text/html");
+}
+
+/** If DESCRIPTION is a data:/text/html,percent-encoded blob, return payload + true. */
+static bool ExtractHtmlDescriptionPayload(const std::string& raw, std::string& htmlOut) {
+  std::string s = raw;
+  while (!s.empty() && isspace((unsigned char)s.front())) s.erase(s.begin());
+  size_t comma = std::string::npos;
+  std::string media;
+  if (StartsWithI(s, "data:")) {
+    comma = s.find(',');
+    if (comma == std::string::npos) return false;
+    media = s.substr(5, comma - 5);
+  } else if (StartsWithI(s, "text/html")) {
+    comma = s.find(',');
+    if (comma == std::string::npos) return false;
+    media = s.substr(0, comma);
+  } else {
+    return false;
+  }
+  if (!IsHtmlPayload(media)) return false;
+  htmlOut = UrlDecodeUtf8(s.substr(comma + 1));
+  return true;
+}
+
+static void AppendDecodedEntity(std::wstring& out, const std::wstring& name) {
+  if (name.empty()) return;
+  if (name[0] == L'#') {
+    unsigned long cp = 0;
+    if (name.size() >= 2 && (name[1] == L'x' || name[1] == L'X')) {
+      try {
+        cp = std::stoul(std::wstring(name.begin() + 2, name.end()), nullptr, 16);
+      } catch (...) {
+        return;
+      }
+    } else {
+      try {
+        cp = std::stoul(std::wstring(name.begin() + 1, name.end()), nullptr, 10);
+      } catch (...) {
+        return;
+      }
+    }
+    if (cp == 0 || cp > 0x10FFFF) return;
+    if (cp <= 0xFFFF) {
+      out.push_back((wchar_t)cp);
+    } else {
+      cp -= 0x10000;
+      out.push_back((wchar_t)(0xD800 + (cp >> 10)));
+      out.push_back((wchar_t)(0xDC00 + (cp & 0x3FF)));
+    }
+    return;
+  }
+  std::wstring lower = name;
+  for (auto& c : lower) c = (wchar_t)towlower(c);
+  if (lower == L"amp")
+    out.push_back(L'&');
+  else if (lower == L"lt")
+    out.push_back(L'<');
+  else if (lower == L"gt")
+    out.push_back(L'>');
+  else if (lower == L"quot")
+    out.push_back(L'"');
+  else if (lower == L"apos")
+    out.push_back(L'\'');
+  else if (lower == L"nbsp")
+    out.push_back(L' ');
+  else {
+    out.push_back(L'&');
+    out += name;
+    out.push_back(L';');
+  }
+}
+
+static bool TagIsBreak(const std::wstring& tag) {
+  static const wchar_t* kBreak[] = {L"br", L"p", L"div", L"tr", L"li", L"h1", L"h2",
+                                    L"h3", L"h4", L"h5", L"h6", L"hr", nullptr};
+  for (int i = 0; kBreak[i]; ++i) {
+    if (_wcsicmp(tag.c_str(), kBreak[i]) == 0) return true;
+  }
+  return false;
+}
+
+static std::wstring HtmlToPlainText(const std::wstring& html) {
+  std::wstring out;
+  out.reserve(html.size());
+  for (size_t i = 0; i < html.size();) {
+    if (html[i] == L'<') {
+      size_t end = html.find(L'>', i + 1);
+      if (end == std::wstring::npos) {
+        out.push_back(html[i++]);
+        continue;
+      }
+      std::wstring inner = html.substr(i + 1, end - i - 1);
+      i = end + 1;
+      size_t p = 0;
+      while (p < inner.size() && iswspace(inner[p])) ++p;
+      if (p < inner.size() && (inner[p] == L'/' || inner[p] == L'!')) {
+        // closing tag or comment/doctype — still break on </p></div>
+        if (inner[p] == L'/') {
+          ++p;
+          while (p < inner.size() && iswspace(inner[p])) ++p;
+          size_t t0 = p;
+          while (p < inner.size() && iswalnum(inner[p])) ++p;
+          std::wstring tag = inner.substr(t0, p - t0);
+          if (TagIsBreak(tag) && (out.empty() || out.back() != L'\n')) out.push_back(L'\n');
+        }
+        continue;
+      }
+      size_t t0 = p;
+      while (p < inner.size() && iswalnum(inner[p])) ++p;
+      std::wstring tag = inner.substr(t0, p - t0);
+      if (TagIsBreak(tag)) {
+        if (out.empty() || out.back() != L'\n') out.push_back(L'\n');
+      }
+      continue;
+    }
+    if (html[i] == L'&') {
+      size_t semi = html.find(L';', i + 1);
+      if (semi != std::wstring::npos && semi - i < 12) {
+        AppendDecodedEntity(out, html.substr(i + 1, semi - i - 1));
+        i = semi + 1;
+        continue;
+      }
+    }
+    out.push_back(html[i++]);
+  }
+  // Collapse runs of blank lines and trim.
+  std::wstring cleaned;
+  cleaned.reserve(out.size());
+  int nl = 0;
+  for (wchar_t c : out) {
+    if (c == L'\r') continue;
+    if (c == L'\n') {
+      if (nl < 2) cleaned.push_back(c);
+      ++nl;
+      continue;
+    }
+    nl = 0;
+    cleaned.push_back(c);
+  }
+  while (!cleaned.empty() && (cleaned.front() == L'\n' || cleaned.front() == L' '))
+    cleaned.erase(cleaned.begin());
+  while (!cleaned.empty() && (cleaned.back() == L'\n' || cleaned.back() == L' '))
+    cleaned.pop_back();
+  return cleaned;
+}
+
+/** Thunderbird/Calendly often store DESCRIPTION as text/html,<url-encoded HTML>. */
+static std::wstring NormalizeCalendarDescription(const std::wstring& raw) {
+  if (raw.empty()) return raw;
+  const std::string utf8 = WideToUtf8(raw);
+  std::string html;
+  if (!ExtractHtmlDescriptionPayload(utf8, html)) return raw;
+  return HtmlToPlainText(Utf8ToWide(html));
 }
 
 std::wstring FormatAlarmLabel(const EventAlarm& alarm) {
@@ -288,6 +486,168 @@ std::wstring BuildIcalTodo(const CalendarTask& task) {
   return ss.str();
 }
 
+/** params are uppercased by the line parser (e.g. TZID=EUROPE/MADRID). */
+static std::string ExtractIcalParam(const std::string& paramsUpper, const char* keyUpper) {
+  if (paramsUpper.empty() || !keyUpper) return {};
+  const std::string key = std::string(keyUpper) + "=";
+  size_t pos = 0;
+  while (pos < paramsUpper.size()) {
+    size_t found = paramsUpper.find(key, pos);
+    if (found == std::string::npos) return {};
+    if (found > 0 && paramsUpper[found - 1] != ';') {
+      pos = found + 1;
+      continue;
+    }
+    size_t valStart = found + key.size();
+    size_t valEnd = paramsUpper.find(';', valStart);
+    if (valEnd == std::string::npos) valEnd = paramsUpper.size();
+    std::string v = paramsUpper.substr(valStart, valEnd - valStart);
+    if (v.size() >= 2 && v.front() == '"' && v.back() == '"')
+      v = v.substr(1, v.size() - 2);
+    return v;
+  }
+  return {};
+}
+
+/** Collapse vendor paths like /FREEASSOCIATION…/EUROPE/MADRID → EUROPE/MADRID. */
+static std::string NormalizeTzid(std::string tzid) {
+  while (!tzid.empty() && (tzid.front() == '/' || tzid.front() == ' ')) tzid.erase(tzid.begin());
+  while (!tzid.empty() && tzid.back() == ' ') tzid.pop_back();
+  const size_t first = tzid.find('/');
+  const size_t last = tzid.rfind('/');
+  if (first != std::string::npos && last != std::string::npos && first != last) {
+    const size_t prev = tzid.rfind('/', last - 1);
+    if (prev != std::string::npos) tzid = tzid.substr(prev + 1);
+  }
+  if (tzid.rfind("MOZILLA/", 0) == 0) tzid = tzid.substr(8);
+  return tzid;
+}
+
+static bool IsUtcTzid(const std::string& tzidUpper) {
+  return tzidUpper == "UTC" || tzidUpper == "ETC/UTC" || tzidUpper == "ETC/GMT" ||
+         tzidUpper == "GMT" || tzidUpper == "ZULU" || tzidUpper == "ETC/ZULU" ||
+         tzidUpper == "ETC/GMT+0" || tzidUpper == "ETC/GMT-0";
+}
+
+/** Map common IANA names (uppercased) to Windows TimeZoneKeyName. */
+static const wchar_t* IanaToWindowsTzKey(const std::string& ianaUpper) {
+  struct MapEntry {
+    const char* iana;
+    const wchar_t* win;
+  };
+  static const MapEntry kMap[] = {
+      {"EUROPE/MADRID", L"Romance Standard Time"},
+      {"EUROPE/PARIS", L"Romance Standard Time"},
+      {"EUROPE/BRUSSELS", L"Romance Standard Time"},
+      {"EUROPE/COPENHAGEN", L"Romance Standard Time"},
+      {"ATLANTIC/CANARY", L"Greenwich Standard Time"},
+      {"ATLANTIC/MADEIRA", L"Greenwich Standard Time"},
+      {"ATLANTIC/FAROE", L"Greenwich Standard Time"},
+      {"EUROPE/LISBON", L"GMT Standard Time"},
+      {"EUROPE/LONDON", L"GMT Standard Time"},
+      {"EUROPE/DUBLIN", L"GMT Standard Time"},
+      {"EUROPE/BERLIN", L"W. Europe Standard Time"},
+      {"EUROPE/ROME", L"W. Europe Standard Time"},
+      {"EUROPE/AMSTERDAM", L"W. Europe Standard Time"},
+      {"EUROPE/VIENNA", L"W. Europe Standard Time"},
+      {"EUROPE/STOCKHOLM", L"W. Europe Standard Time"},
+      {"EUROPE/ZURICH", L"W. Europe Standard Time"},
+      {"EUROPE/OSLO", L"W. Europe Standard Time"},
+      {"EUROPE/LUXEMBOURG", L"W. Europe Standard Time"},
+      {"EUROPE/PRAGUE", L"Central Europe Standard Time"},
+      {"EUROPE/BUDAPEST", L"Central Europe Standard Time"},
+      {"EUROPE/BELGRADE", L"Central Europe Standard Time"},
+      {"EUROPE/WARSAW", L"Central European Standard Time"},
+      {"EUROPE/ATHENS", L"GTB Standard Time"},
+      {"EUROPE/BUCHAREST", L"GTB Standard Time"},
+      {"EUROPE/HELSINKI", L"FLE Standard Time"},
+      {"EUROPE/KIEV", L"FLE Standard Time"},
+      {"EUROPE/KYIV", L"FLE Standard Time"},
+      {"EUROPE/MOSCOW", L"Russian Standard Time"},
+      {"EUROPE/ISTANBUL", L"Turkey Standard Time"},
+      {"AFRICA/CASABLANCA", L"Morocco Standard Time"},
+      {"AMERICA/NEW_YORK", L"Eastern Standard Time"},
+      {"AMERICA/TORONTO", L"Eastern Standard Time"},
+      {"AMERICA/CHICAGO", L"Central Standard Time"},
+      {"AMERICA/DENVER", L"Mountain Standard Time"},
+      {"AMERICA/LOS_ANGELES", L"Pacific Standard Time"},
+      {"AMERICA/MEXICO_CITY", L"Central Standard Time (Mexico)"},
+      {"AMERICA/SAO_PAULO", L"E. South America Standard Time"},
+      {"AMERICA/ARGENTINA/BUENOS_AIRES", L"Argentina Standard Time"},
+      {"AMERICA/BUENOS_AIRES", L"Argentina Standard Time"},
+      {"ASIA/TOKYO", L"Tokyo Standard Time"},
+      {"ASIA/SHANGHAI", L"China Standard Time"},
+      {"ASIA/HONG_KONG", L"China Standard Time"},
+      {"ASIA/SINGAPORE", L"Singapore Standard Time"},
+      {"ASIA/DUBAI", L"Arabian Standard Time"},
+      {"ASIA/KOLKATA", L"India Standard Time"},
+      {"ASIA/CALCUTTA", L"India Standard Time"},
+      {"AUSTRALIA/SYDNEY", L"AUS Eastern Standard Time"},
+      {"AUSTRALIA/MELBOURNE", L"AUS Eastern Standard Time"},
+      {"PACIFIC/AUCKLAND", L"New Zealand Standard Time"},
+  };
+  for (const auto& e : kMap) {
+    if (ianaUpper == e.iana) return e.win;
+  }
+  return nullptr;
+}
+
+static bool FindDynamicTimeZone(const wchar_t* winKey, DYNAMIC_TIME_ZONE_INFORMATION& out) {
+  if (!winKey || !winKey[0]) return false;
+  DYNAMIC_TIME_ZONE_INFORMATION dtzi{};
+  for (DWORD i = 0;; ++i) {
+    const DWORD rc = EnumDynamicTimeZoneInformation(i, &dtzi);
+    if (rc == ERROR_NO_MORE_ITEMS) break;
+    if (rc != ERROR_SUCCESS) continue;
+    if (_wcsicmp(dtzi.TimeZoneKeyName, winKey) == 0) {
+      out = dtzi;
+      return true;
+    }
+  }
+  return false;
+}
+
+static bool WindowsTzLocalToUtc(const SYSTEMTIME& localInTz, const wchar_t* winKey,
+                                SYSTEMTIME& utcOut) {
+  DYNAMIC_TIME_ZONE_INFORMATION dtzi{};
+  if (!FindDynamicTimeZone(winKey, dtzi)) return false;
+  TIME_ZONE_INFORMATION tzi{};
+  if (!GetTimeZoneInformationForYear(localInTz.wYear, &dtzi, &tzi)) {
+    ZeroMemory(&tzi, sizeof(tzi));
+    tzi.Bias = dtzi.Bias;
+    tzi.StandardBias = dtzi.StandardBias;
+    tzi.DaylightBias = dtzi.DaylightBias;
+    tzi.StandardDate = dtzi.StandardDate;
+    tzi.DaylightDate = dtzi.DaylightDate;
+  }
+  return TzSpecificLocalTimeToSystemTime(&tzi, &localInTz, &utcOut) != FALSE;
+}
+
+static bool ResolveTzidToUtc(const SYSTEMTIME& wall, const std::string& tzidRawUpper,
+                             SYSTEMTIME& utcOut) {
+  const std::string tzid = NormalizeTzid(tzidRawUpper);
+  if (tzid.empty()) return false;
+  if (IsUtcTzid(tzid)) {
+    utcOut = wall;
+    return true;
+  }
+  if (const wchar_t* win = IanaToWindowsTzKey(tzid)) {
+    if (WindowsTzLocalToUtc(wall, win, utcOut)) return true;
+  }
+  // Outlook sometimes embeds the Windows key directly (already uppercased in params).
+  std::wstring winKey = Utf8ToWide(tzid);
+  // Title-ish restore not needed: FindDynamicTimeZone is case-insensitive.
+  if (WindowsTzLocalToUtc(wall, winKey.c_str(), utcOut)) return true;
+  return false;
+}
+
+static std::wstring FormatUtcIso(const SYSTEMTIME& utc) {
+  wchar_t buf[40];
+  swprintf(buf, 40, L"%04d-%02d-%02dT%02d:%02d:%02dZ", utc.wYear, utc.wMonth, utc.wDay, utc.wHour,
+           utc.wMinute, utc.wSecond);
+  return buf;
+}
+
 static std::wstring ParseIcalDate(const std::string& rawIn, const std::string& params) {
   std::string raw = rawIn;
   // Trim
@@ -312,27 +672,31 @@ static std::wstring ParseIcalDate(const std::string& rawIn, const std::string& p
       int hh = std::stoi(raw.substr(9, 2));
       int mi = std::stoi(raw.substr(11, 2));
       int se = std::stoi(raw.substr(13, 2));
-      wchar_t buf[40];
-      bool isZ = raw.back() == 'Z' || (raw.size() > 15 && raw[15] == 'Z');
-      if (isZ) {
-        swprintf(buf, 40, L"%04d-%02d-%02dT%02d:%02d:%02dZ", y, m, d, hh, mi, se);
-      } else {
-        SYSTEMTIME local{};
-        local.wYear = (WORD)y;
-        local.wMonth = (WORD)m;
-        local.wDay = (WORD)d;
-        local.wHour = (WORD)hh;
-        local.wMinute = (WORD)mi;
-        local.wSecond = (WORD)se;
-        FILETIME ftLocal{}, ftUtc{};
-        SystemTimeToFileTime(&local, &ftLocal);
-        LocalFileTimeToFileTime(&ftLocal, &ftUtc);
+      SYSTEMTIME wall{};
+      wall.wYear = (WORD)y;
+      wall.wMonth = (WORD)m;
+      wall.wDay = (WORD)d;
+      wall.wHour = (WORD)hh;
+      wall.wMinute = (WORD)mi;
+      wall.wSecond = (WORD)se;
+
+      const bool isZ = raw.back() == 'Z' || (raw.size() > 15 && raw[15] == 'Z');
+      if (isZ) return FormatUtcIso(wall);
+
+      // TZID=… → convert that zone's wall time to UTC (UI then shows local).
+      const std::string tzid = ExtractIcalParam(params, "TZID");
+      if (!tzid.empty()) {
         SYSTEMTIME utc{};
-        FileTimeToSystemTime(&ftUtc, &utc);
-        swprintf(buf, 40, L"%04d-%02d-%02dT%02d:%02d:%02dZ", utc.wYear, utc.wMonth, utc.wDay,
-                 utc.wHour, utc.wMinute, utc.wSecond);
+        if (ResolveTzidToUtc(wall, tzid, utc)) return FormatUtcIso(utc);
       }
-      return buf;
+
+      // Floating time (no TZID): interpret as the PC's local zone.
+      FILETIME ftLocal{}, ftUtc{};
+      SystemTimeToFileTime(&wall, &ftLocal);
+      LocalFileTimeToFileTime(&ftLocal, &ftUtc);
+      SYSTEMTIME utc{};
+      FileTimeToSystemTime(&ftUtc, &utc);
+      return FormatUtcIso(utc);
     }
   } catch (...) {
     return Utf8ToWide(rawIn);
@@ -431,7 +795,7 @@ std::vector<CalendarEvent> ParseIcalEvents(const std::string& icsUtf8) {
       else if (name == "SUMMARY")
         ev.title = UnescapeText(Utf8ToWide(value));
       else if (name == "DESCRIPTION")
-        ev.description = UnescapeText(Utf8ToWide(value));
+        ev.description = NormalizeCalendarDescription(UnescapeText(Utf8ToWide(value)));
       else if (name == "LOCATION")
         ev.location = UnescapeText(Utf8ToWide(value));
       else if (name == "DTSTART") {
@@ -511,7 +875,7 @@ std::vector<CalendarTask> ParseIcalTodos(const std::string& icsUtf8) {
       else if (name == "SUMMARY")
         task.title = UnescapeText(Utf8ToWide(value));
       else if (name == "DESCRIPTION")
-        task.description = UnescapeText(Utf8ToWide(value));
+        task.description = NormalizeCalendarDescription(UnescapeText(Utf8ToWide(value)));
       else if (name == "DUE") {
         task.dueAllDay =
             params.find("VALUE=DATE") != std::string::npos || value.size() == 8;
