@@ -35,9 +35,12 @@
 namespace {
 
 constexpr UINT WM_TRAYICON = WM_APP + 1;
+constexpr UINT WM_TASK_CHECK = WM_APP + 2;
 constexpr UINT_PTR IDT_ALARM_CHECK = 1;
 constexpr UINT_PTR IDT_AUTO_REFRESH = 2;
 constexpr UINT kAlarmCheckMs = 15000;
+constexpr UINT kCheckStateUnchecked = INDEXTOSTATEIMAGEMASK(1);
+constexpr UINT kCheckStateChecked = INDEXTOSTATEIMAGEMASK(2);
 
 HINSTANCE g_inst = nullptr;
 HWND g_main = nullptr;
@@ -71,6 +74,9 @@ bool g_trayVisible = false;
 bool g_trayPinnedForNotify = false;
 bool g_exitRequested = false;
 bool g_ignoreCheckNotify = false;
+bool g_taskCheckBusy = false;
+std::wstring g_pendingCheckUid;
+bool g_pendingCheckCompleted = false;
 int g_taskSortCol = 1;   // default: due date
 bool g_taskSortAsc = true;
 NOTIFYICONDATAW g_nid{};
@@ -270,6 +276,7 @@ void RefreshList();
 void Layout(HWND hwnd);
 void LoadEvents(bool quiet = false);
 void LoadTasks(bool quiet = false);
+void SetTaskCompleted(const std::wstring& uid, bool completed);
 std::wstring ToLowerCopy(std::wstring s);
 
 void ArmAutoRefreshTimer() {
@@ -281,12 +288,31 @@ void ArmAutoRefreshTimer() {
 }
 
 void OnAutoRefreshTick() {
-  if (!g_connected) return;
+  if (!g_connected || g_taskCheckBusy) return;
   if (g_showTasks)
     LoadTasks(true);
   else
     LoadEvents(true);
   SetStatus(L"Actualizado automáticamente.");
+}
+
+int FindTaskIndexByUid(const std::wstring& uid) {
+  if (uid.empty()) return -1;
+  for (int i = 0; i < (int)g_tasks.size(); ++i) {
+    if (g_tasks[i].uid == uid) return i;
+  }
+  return -1;
+}
+
+void QueueTaskCheck(const std::wstring& uid, bool completed) {
+  if (!g_main || uid.empty() || g_taskCheckBusy) return;
+  g_pendingCheckUid = uid;
+  g_pendingCheckCompleted = completed;
+  g_taskCheckBusy = true;
+  if (!PostMessageW(g_main, WM_TASK_CHECK, 0, 0)) {
+    g_taskCheckBusy = false;
+    g_pendingCheckUid.clear();
+  }
 }
 
 void UpdateListExStyles() {
@@ -764,6 +790,8 @@ void ReadSearchText() {
 }
 
 void RefreshList() {
+  const bool prevIgnoreCheck = g_ignoreCheckNotify;
+  g_ignoreCheckNotify = true;
   RememberSelectionUid();
   ListView_DeleteAllItems(g_list);
   UpdateModeButtons();
@@ -786,7 +814,6 @@ void RefreshList() {
     }
     std::sort(indices.begin(), indices.end(), CompareTasksForSort);
 
-    g_ignoreCheckNotify = true;
     for (int i : indices) {
       const auto& t = g_tasks[i];
       LVITEMW item{};
@@ -806,7 +833,6 @@ void RefreshList() {
       ++row;
       ++visible;
     }
-    g_ignoreCheckNotify = false;
     UpdateTaskSortHeaderArrows();
     UpdateListHeader(visible);
     UpdateEmptyHint(visible);
@@ -819,6 +845,7 @@ void RefreshList() {
       if (!g_searchText.empty()) msg += L" · búsqueda activa";
       SetStatus(msg);
     }
+    g_ignoreCheckNotify = prevIgnoreCheck;
     return;
   }
 
@@ -870,6 +897,7 @@ void RefreshList() {
     if (!g_searchText.empty()) msg += L" · búsqueda activa";
     SetStatus(msg);
   }
+  g_ignoreCheckNotify = prevIgnoreCheck;
 }
 
 std::wstring RangeStart() {
@@ -984,10 +1012,15 @@ void SwitchView(bool tasks) {
     UpdateModeButtons();
     return;
   }
+  // Enabling LVS_EX_CHECKBOXES while event rows are still in the list fires
+  // LVN_ITEMCHANGED. Those notices must not be treated as task toggles.
+  const bool prevIgnoreCheck = g_ignoreCheckNotify;
+  g_ignoreCheckNotify = true;
   g_showTasks = tasks;
   SetupListColumns();
   UpdateModeButtons();
   RefreshList();
+  g_ignoreCheckNotify = prevIgnoreCheck;
 }
 
 void ClearSearchFilter() {
@@ -1734,8 +1767,9 @@ void DoDelete() {
   }
 }
 
-void SetTaskCompleted(int idx, bool completed) {
-  if (!g_showTasks || idx < 0 || idx >= (int)g_tasks.size()) return;
+void SetTaskCompleted(const std::wstring& uid, bool completed) {
+  const int idx = FindTaskIndexByUid(uid);
+  if (idx < 0) return;
   CalendarTask task = g_tasks[idx];
   if (task.IsCompleted() == completed) return;
   if (completed) {
@@ -1765,7 +1799,7 @@ void DoCompleteTask() {
     MessageBoxW(g_main, L"Seleccione una tarea.", L"Completar", MB_ICONINFORMATION);
     return;
   }
-  SetTaskCompleted(idx, !g_tasks[idx].IsCompleted());
+  SetTaskCompleted(g_tasks[idx].uid, !g_tasks[idx].IsCompleted());
 }
 
 void Layout(HWND hwnd) {
@@ -2097,6 +2131,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       ArmAutoRefreshTimer();
       return 0;
     }
+    case WM_TASK_CHECK: {
+      const std::wstring uid = g_pendingCheckUid;
+      const bool completed = g_pendingCheckCompleted;
+      g_pendingCheckUid.clear();
+      SetTaskCompleted(uid, completed);
+      g_taskCheckBusy = false;
+      return 0;
+    }
     case WM_TIMER:
       if (wParam == IDT_ALARM_CHECK) {
         CheckDueAlarms();
@@ -2228,13 +2270,20 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
           auto* lv = reinterpret_cast<LPNMLISTVIEW>(lParam);
           if (lv->uChanged & LVIF_STATE) {
             UpdateActionButtons();
-            if (g_showTasks && !g_ignoreCheckNotify) {
+            if (g_showTasks && !g_ignoreCheckNotify && !g_taskCheckBusy) {
               const UINT oldCheck = (lv->uOldState & LVIS_STATEIMAGEMASK);
               const UINT newCheck = (lv->uNewState & LVIS_STATEIMAGEMASK);
-              if (oldCheck != newCheck && newCheck != 0) {
+              // Ignore state-image setup (oldCheck == 0). A real click always
+              // changes from unchecked (1) to checked (2) or the reverse.
+              const bool oldIsCheck = (oldCheck == kCheckStateUnchecked ||
+                                       oldCheck == kCheckStateChecked);
+              const bool newIsCheck = (newCheck == kCheckStateUnchecked ||
+                                       newCheck == kCheckStateChecked);
+              if (oldIsCheck && newIsCheck && oldCheck != newCheck) {
                 const int idx = (int)lv->lParam;
-                const bool checked = ListView_GetCheckState(g_list, lv->iItem) != FALSE;
-                SetTaskCompleted(idx, checked);
+                if (idx >= 0 && idx < (int)g_tasks.size()) {
+                  QueueTaskCheck(g_tasks[idx].uid, newCheck == kCheckStateChecked);
+                }
               }
             }
           }
