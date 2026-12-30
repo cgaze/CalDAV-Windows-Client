@@ -1,0 +1,18 @@
+---
+description: Always build the NSIS installer and portable EXE, then publish a GitHub release
+alwaysApply: true
+---
+
+# Always ship installer, portable, and GitHub release
+
+After user-facing changes land on `main` (commit/push, or when the user asks to compile or release):
+
+1. Bump the app version in `native/src/app.manifest` when the release is new.
+2. Build `native/build/Release/ClienteCalDAV.exe`.
+3. Copy it to `dist/Cliente-CalDAV-Nativo-Portable.exe`.
+4. Build `dist/Cliente-CalDAV-Nativo-Setup.exe` with NSIS (`native/installer/cliente-caldav.nsi`).
+5. Refresh `dist/SHA256.txt` for both EXEs.
+6. Commit the version and `dist/` artifacts if they changed, and push to the `github` remote (`main`). Ignore Cursor Origin.
+7. Create the GitHub release for the new tag (`vX.Y.Z`) with the portable EXE, Setup EXE, and `SHA256.txt`.
+
+Do not skip the installer, the portable build, or the GitHub release unless the user explicitly says to skip them.
