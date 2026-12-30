@@ -8,7 +8,7 @@ Interfaz en español. Incluye **modo demo** (sin servidor) para probar la UI off
 
 - Conexión a servidor CalDAV (URL, usuario, contraseña) con aviso si usa HTTP
 - Eventos y tareas (VTODO): listar / crear / editar / eliminar
-- Calendario mensual + listado de próximos eventos (límite 100)
+- Calendario mensual + listado de próximos eventos (límite 100). Carga inicial de −90 / +365 días; al navegar el calendario se amplía al mes visible. El periodo cargado se muestra en la cabecera de la lista y en la barra de estado
 - **Actualización automática** configurable (Opciones: cada N minutos, o desactivada)
 - En tareas: **ordenación por columnas** (clic en cabecera) y **checkbox** para completar/reabrir
 - Protocolo CalDAV vía **WinHTTP** (PROPFIND, REPORT, PUT, DELETE) + iCalendar propio
@@ -44,7 +44,7 @@ Los artefactos compilados de esta rama están en `dist/`:
 
 1. Pulse **Conectar…**
 2. Indique URL CalDAV, usuario y contraseña **o** active **Modo demo (sin servidor)**
-3. Alterne **Eventos** / **Tareas** (Ctrl+1 / Ctrl+2). En eventos: calendario a la izquierda (días con eventos en negrita; ◀/Hoy/▶ eligen la fecha de «Nuevo evento»); listado a la derecha con todos los próximos (máx. 100), búsqueda y fechas relativas; por defecto solo hoy en adelante (**Ver pasados**). Menú contextual y atajos: Ctrl+N, Entrar, Supr, F5, Esc limpia búsqueda. En tareas (VTODO): crear/editar/completar/eliminar; clic en cabeceras para ordenar; checkbox o **Completar/Reabrir** para el estado; vencidas en rojo; **Ver hechas** muestra u oculta completadas
+3. Alterne **Eventos** / **Tareas** (Ctrl+1 / Ctrl+2). En eventos: calendario a la izquierda (días con eventos en negrita; ◀/Hoy/▶ eligen la fecha de «Nuevo evento»); listado a la derecha con todos los próximos (máx. 100), búsqueda y fechas relativas; por defecto solo hoy en adelante (**Ver pasados**). Al conectar se cargan eventos desde 90 días atrás hasta 365 días adelante; si cambia de mes en el calendario, ese mes se añade al periodo cargado. La cabecera de la lista y la barra de estado indican las fechas cargadas, para saber por qué un evento más lejano aún no aparece. Menú contextual y atajos: Ctrl+N, Entrar, Supr, F5, Esc limpia búsqueda. En tareas (VTODO): crear/editar/completar/eliminar; clic en cabeceras para ordenar; checkbox o **Completar/Reabrir** para el estado; vencidas en rojo; **Ver hechas** muestra u oculta completadas
 4. En el diálogo del evento: **Notificaciones** → Añadir / Editar / Eliminar avisos (VALARM)
 5. En **Opciones…**: bandeja del sistema, notificaciones VALARM y refresco automático del calendario/tareas (cada 1–120 minutos, o desactivado)
 

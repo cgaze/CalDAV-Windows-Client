@@ -70,6 +70,12 @@ bool g_showCompletedTasks = false;
 bool g_showTasks = false;  // false = events view, true = tasks view
 SYSTEMTIME g_selectedDay{};  // calendar cursor; used to prefill «Nuevo evento»
 constexpr int kMaxVisibleEvents = 100;
+constexpr int kDefaultPastDays = 90;
+constexpr int kDefaultFutureDays = 365;
+SYSTEMTIME g_loadedStart{};
+SYSTEMTIME g_loadedEnd{};
+bool g_loadedRangeValid = false;
+bool g_loadingEvents = false;
 bool g_trayVisible = false;
 bool g_trayPinnedForNotify = false;
 bool g_exitRequested = false;
@@ -277,6 +283,8 @@ void Layout(HWND hwnd);
 void LoadEvents(bool quiet = false);
 void LoadTasks(bool quiet = false);
 void SetTaskCompleted(const std::wstring& uid, bool completed);
+void EnsureVisibleMonthsLoaded();
+std::wstring FormatLoadedRangeLabel();
 std::wstring ToLowerCopy(std::wstring s);
 
 void ArmAutoRefreshTimer() {
@@ -288,7 +296,7 @@ void ArmAutoRefreshTimer() {
 }
 
 void OnAutoRefreshTick() {
-  if (!g_connected || g_taskCheckBusy) return;
+  if (!g_connected || g_taskCheckBusy || g_loadingEvents) return;
   if (g_showTasks)
     LoadTasks(true);
   else
@@ -497,6 +505,15 @@ void UpdateEmptyHint(int visibleCount) {
   } else if (g_showTasks) {
     tip = g_showCompletedTasks ? L"No hay tareas."
                                : L"No hay tareas pendientes. Pulse «Nueva tarea» o «Ver hechas».";
+  } else if (g_loadedRangeValid) {
+    wchar_t a[16]{}, b[16]{};
+    swprintf(a, 16, L"%02d/%02d/%04d", g_loadedStart.wDay, g_loadedStart.wMonth, g_loadedStart.wYear);
+    swprintf(b, 16, L"%02d/%02d/%04d", g_loadedEnd.wDay, g_loadedEnd.wMonth, g_loadedEnd.wYear);
+    tip = L"No hay eventos en el periodo cargado (";
+    tip += a;
+    tip += L" – ";
+    tip += b;
+    tip += L"). Navegue el calendario para cargar otro mes, o pulse «Nuevo evento» / «Ver pasados».";
   } else {
     tip = L"No hay próximos eventos. Pulse «Nuevo evento» o «Ver pasados».";
   }
@@ -520,6 +537,15 @@ void UpdateListHeader(int visibleCount = -1) {
       text += visibleCount == 1 ? L" tarea" : L" tareas";
     else
       text += visibleCount == 1 ? L" evento" : L" eventos";
+  }
+  if (!g_showTasks && g_loadedRangeValid) {
+    wchar_t a[16]{}, b[16]{};
+    swprintf(a, 16, L"%02d/%02d/%04d", g_loadedStart.wDay, g_loadedStart.wMonth, g_loadedStart.wYear);
+    swprintf(b, 16, L"%02d/%02d/%04d", g_loadedEnd.wDay, g_loadedEnd.wMonth, g_loadedEnd.wYear);
+    text += L" · cargado ";
+    text += a;
+    text += L"–";
+    text += b;
   }
   SetWindowTextW(g_listHeader, text.c_str());
 
@@ -895,44 +921,108 @@ void RefreshList() {
     else if (g_showPastEvents)
       msg += L" (incl. pasados)";
     if (!g_searchText.empty()) msg += L" · búsqueda activa";
+    if (g_loadedRangeValid) {
+      msg += L" · cargado ";
+      msg += FormatLoadedRangeLabel();
+    }
     SetStatus(msg);
   }
   g_ignoreCheckNotify = prevIgnoreCheck;
 }
 
-std::wstring RangeStart() {
-  SYSTEMTIME st{};
-  GetSystemTime(&st);
-  // -30 days roughly via FILETIME
-  FILETIME ft{};
-  SystemTimeToFileTime(&st, &ft);
-  ULARGE_INTEGER u{};
-  u.LowPart = ft.dwLowDateTime;
-  u.HighPart = ft.dwHighDateTime;
-  u.QuadPart -= 30ULL * 86400ULL * 10000000ULL;
-  ft.dwLowDateTime = u.LowPart;
-  ft.dwHighDateTime = u.HighPart;
-  FileTimeToSystemTime(&ft, &st);
+std::wstring FormatUtcRangeBound(const SYSTEMTIME& localDay, bool endOfDay) {
+  SYSTEMTIME local = localDay;
+  local.wHour = endOfDay ? 23 : 0;
+  local.wMinute = endOfDay ? 59 : 0;
+  local.wSecond = endOfDay ? 59 : 0;
+  local.wMilliseconds = 0;
+  SYSTEMTIME utc{};
+  if (!TzSpecificLocalTimeToSystemTime(nullptr, &local, &utc)) utc = local;
   wchar_t buf[40];
-  swprintf(buf, 40, L"%04d-%02d-%02dT00:00:00Z", st.wYear, st.wMonth, st.wDay);
+  swprintf(buf, 40, L"%04d-%02d-%02dT%02d:%02d:%02dZ", utc.wYear, utc.wMonth, utc.wDay, utc.wHour,
+           utc.wMinute, utc.wSecond);
   return buf;
 }
 
-std::wstring RangeEnd() {
-  SYSTEMTIME st{};
-  GetSystemTime(&st);
-  FILETIME ft{};
-  SystemTimeToFileTime(&st, &ft);
-  ULARGE_INTEGER u{};
-  u.LowPart = ft.dwLowDateTime;
-  u.HighPart = ft.dwHighDateTime;
-  u.QuadPart += 90ULL * 86400ULL * 10000000ULL;
-  ft.dwLowDateTime = u.LowPart;
-  ft.dwHighDateTime = u.HighPart;
-  FileTimeToSystemTime(&ft, &st);
-  wchar_t buf[40];
-  swprintf(buf, 40, L"%04d-%02d-%02dT23:59:59Z", st.wYear, st.wMonth, st.wDay);
+std::wstring FormatLoadedRangeLabel() {
+  if (!g_loadedRangeValid) return L"";
+  wchar_t buf[64];
+  swprintf(buf, 64, L"%02d/%02d/%04d–%02d/%02d/%04d", g_loadedStart.wDay, g_loadedStart.wMonth,
+           g_loadedStart.wYear, g_loadedEnd.wDay, g_loadedEnd.wMonth, g_loadedEnd.wYear);
   return buf;
+}
+
+void ResetLoadedEventRange() {
+  SYSTEMTIME today{};
+  GetLocalTime(&today);
+  today.wHour = today.wMinute = today.wSecond = today.wMilliseconds = 0;
+  g_loadedStart = AddLocalDays(today, -kDefaultPastDays);
+  g_loadedEnd = AddLocalDays(today, kDefaultFutureDays);
+  g_loadedRangeValid = true;
+}
+
+bool GetVisibleCalendarSpan(SYSTEMTIME& first, SYSTEMTIME& last) {
+  first = {};
+  last = {};
+  if (g_monthcal) {
+    SYSTEMTIME bounds[2]{};
+    const int nMonths =
+        (int)SendMessageW(g_monthcal, MCM_GETMONTHRANGE, GMR_DAYSTATE, (LPARAM)bounds);
+    if (nMonths > 0) {
+      first = bounds[0];
+      last = bounds[1];
+      first.wHour = first.wMinute = first.wSecond = first.wMilliseconds = 0;
+      last.wHour = last.wMinute = last.wSecond = last.wMilliseconds = 0;
+      return first.wYear >= 1970 && last.wYear >= 1970;
+    }
+  }
+  if (g_selectedDay.wYear >= 1970) {
+    first = g_selectedDay;
+    first.wDay = 1;
+    last = first;
+    SYSTEMTIME next = first;
+    next.wMonth = (WORD)(next.wMonth == 12 ? 1 : next.wMonth + 1);
+    if (first.wMonth == 12) next.wYear++;
+    last = AddLocalDays(next, -1);
+    return true;
+  }
+  return false;
+}
+
+void ExpandLoadedRangeToVisibleMonths() {
+  SYSTEMTIME visStart{}, visEnd{};
+  if (!GetVisibleCalendarSpan(visStart, visEnd)) return;
+  if (!g_loadedRangeValid) ResetLoadedEventRange();
+  if (LocalYmd(visStart) < LocalYmd(g_loadedStart)) g_loadedStart = visStart;
+  if (LocalYmd(visEnd) > LocalYmd(g_loadedEnd)) g_loadedEnd = visEnd;
+}
+
+void ExpandLoadedRangeToLocalDay(SYSTEMTIME day) {
+  day.wHour = day.wMinute = day.wSecond = day.wMilliseconds = 0;
+  if (day.wYear < 1970) return;
+  if (!g_loadedRangeValid) ResetLoadedEventRange();
+  if (LocalYmd(day) < LocalYmd(g_loadedStart)) g_loadedStart = day;
+  if (LocalYmd(day) > LocalYmd(g_loadedEnd)) g_loadedEnd = day;
+}
+
+void ExpandLoadedRangeToEvent(const CalendarEvent& ev) {
+  SYSTEMTIME startLocal{}, endLocal{};
+  bool hasTime = false;
+  if (!IsoToLocalSystemTime(ev.startIso, startLocal, hasTime)) return;
+  endLocal = startLocal;
+  if (!ev.endIso.empty()) IsoToLocalSystemTime(ev.endIso, endLocal, hasTime);
+  ExpandLoadedRangeToLocalDay(startLocal);
+  ExpandLoadedRangeToLocalDay(endLocal);
+}
+
+std::wstring RangeStart() {
+  if (!g_loadedRangeValid) ResetLoadedEventRange();
+  return FormatUtcRangeBound(g_loadedStart, false);
+}
+
+std::wstring RangeEnd() {
+  if (!g_loadedRangeValid) ResetLoadedEventRange();
+  return FormatUtcRangeBound(g_loadedEnd, true);
 }
 
 void LoadTasks(bool quiet) {
@@ -953,29 +1043,40 @@ void LoadTasks(bool quiet) {
 }
 
 void LoadEvents(bool quiet) {
+  if (g_loadingEvents) return;
+  g_loadingEvents = true;
   try {
+    if (!g_loadedRangeValid) ResetLoadedEventRange();
+    ExpandLoadedRangeToVisibleMonths();
     if (g_cfg.demoMode) {
       if (!g_demo) g_demo = std::make_unique<DemoStore>();
       g_events = g_demo->List();
       g_tasks = g_demo->ListTasks();
       SetStatus(L"Modo demo — " + std::to_wstring(g_events.size()) + L" eventos / " +
-                std::to_wstring(g_tasks.size()) + L" tareas.");
+                std::to_wstring(g_tasks.size()) + L" tareas · cargado " + FormatLoadedRangeLabel() +
+                L".");
     } else {
       g_events = g_client.ListEvents(g_cfg, RangeStart(), RangeEnd());
       g_tasks = g_client.ListTasks(g_cfg);
       if (g_events.empty() && !g_showTasks) {
         std::wstring msg = g_client.LastError();
-        if (msg.empty())
-          msg = L"No hay eventos en el rango actual (−30 / +90 días) en:\n" + g_cfg.calendarUrl;
+        if (msg.empty()) {
+          msg = L"No hay eventos en el periodo cargado (";
+          msg += FormatLoadedRangeLabel();
+          msg += L") en:\n";
+          msg += g_cfg.calendarUrl;
+          msg += L"\n\nNavegue el calendario a otro mes para ampliar la carga.";
+        }
         if (!quiet) MessageBoxW(g_main, msg.c_str(), L"Sin eventos", MB_ICONINFORMATION);
-        SetStatus(L"0 eventos — " + g_cfg.calendarUrl);
+        SetStatus(L"0 eventos · cargado " + FormatLoadedRangeLabel() + L" — " + g_cfg.calendarUrl);
       } else {
         SetStatus(L"Conectado («" +
                   (g_cfg.calendarUrl.size() > 48
                        ? (L"…" + g_cfg.calendarUrl.substr(g_cfg.calendarUrl.size() - 48))
                        : g_cfg.calendarUrl) +
                   L"») — " + std::to_wstring(g_events.size()) + L" eventos / " +
-                  std::to_wstring(g_tasks.size()) + L" tareas.");
+                  std::to_wstring(g_tasks.size()) + L" tareas · cargado " +
+                  FormatLoadedRangeLabel() + L".");
       }
     }
     RefreshList();
@@ -983,6 +1084,18 @@ void LoadEvents(bool quiet) {
   } catch (const std::exception& ex) {
     if (!quiet) MessageBoxA(g_main, ex.what(), "Error", MB_ICONERROR);
   }
+  g_loadingEvents = false;
+}
+
+void EnsureVisibleMonthsLoaded() {
+  if (!g_connected || g_showTasks || g_loadingEvents) return;
+  SYSTEMTIME visStart{}, visEnd{};
+  if (!GetVisibleCalendarSpan(visStart, visEnd)) return;
+  if (g_loadedRangeValid && LocalYmd(visStart) >= LocalYmd(g_loadedStart) &&
+      LocalYmd(visEnd) <= LocalYmd(g_loadedEnd)) {
+    return;
+  }
+  LoadEvents(true);
 }
 
 int SelectedIndex() {
@@ -1021,6 +1134,7 @@ void SwitchView(bool tasks) {
   UpdateModeButtons();
   RefreshList();
   g_ignoreCheckNotify = prevIgnoreCheck;
+  if (!g_showTasks) EnsureVisibleMonthsLoaded();
 }
 
 void ClearSearchFilter() {
@@ -1041,12 +1155,14 @@ void GoToToday() {
   g_selectedDay = st;
   if (g_monthcal) MonthCal_SetCurSel(g_monthcal, &g_selectedDay);
   UpdateCalendarSelectionChrome();
+  EnsureVisibleMonthsLoaded();
 }
 
 void ShiftSelectedDay(int deltaDays) {
   g_selectedDay = AddLocalDays(g_selectedDay, deltaDays);
   if (g_monthcal) MonthCal_SetCurSel(g_monthcal, &g_selectedDay);
   UpdateCalendarSelectionChrome();
+  EnsureVisibleMonthsLoaded();
 }
 
 void OnCalendarDaySelected() {
@@ -1057,6 +1173,7 @@ void OnCalendarDaySelected() {
   g_selectedDay = st;
   // Selection only prefills «Nuevo evento»; the list keeps all upcoming events.
   UpdateCalendarSelectionChrome();
+  EnsureVisibleMonthsLoaded();
 }
 
 void SyncConnectDemoFields(HWND hwnd) {
@@ -1449,6 +1566,7 @@ INT_PTR CALLBACK EventDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 
 void DoConnect() {
   if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_CONNECT), g_main, ConnectDlgProc, 0) == IDOK) {
+    ResetLoadedEventRange();
     LoadEvents();
     ArmAutoRefreshTimer();
   }
@@ -1676,6 +1794,7 @@ void DoNew() {
     } else {
       g_client.PutEvent(g_cfg, ev);
     }
+    ExpandLoadedRangeToEvent(ev);
     LoadEvents();
     SetStatus(L"Evento creado.");
   } catch (const std::exception& ex) {
@@ -1720,6 +1839,7 @@ void DoEdit() {
     } else {
       g_client.UpdateEvent(g_cfg, ev);
     }
+    ExpandLoadedRangeToEvent(ev);
     LoadEvents();
     SetStatus(L"Evento actualizado.");
   } catch (const std::exception& ex) {
@@ -1869,7 +1989,7 @@ void Layout(HWND hwnd) {
 
   auto placeEmptyOverList = [&](int left, int top, int width, int height) {
     if (!g_emptyHint) return;
-    const int hintH = 48;
+    const int hintH = 64;
     const int hy = top + (height > hintH ? (height - hintH) / 3 : 8);
     MoveWindow(g_emptyHint, left + 12, hy, (width > 24 ? width - 24 : width), hintH, TRUE);
   };
@@ -1972,6 +2092,7 @@ void Layout(HWND hwnd) {
       MoveWindow(g_list, listLeft, paneTop, listW > 40 ? listW : 40, paneH > 40 ? paneH : 40, TRUE);
     placeEmptyOverList(listLeft, paneTop, listW, paneH);
     UpdateMonthCalDayState();
+    EnsureVisibleMonthsLoaded();
   }
 
   ResizeListColumns();
@@ -2031,9 +2152,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       CreateWindowW(L"STATIC", L"Seleccionado: Hoy", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, 0,
                     0, 0, 0, hwnd, (HMENU)(INT_PTR)IDC_CAL_SUBTITLE, g_inst, nullptr);
 
-      g_listHeader =
-          CreateWindowW(L"STATIC", L"Próximos eventos", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX,
-                        0, 0, 0, 0, hwnd, (HMENU)(INT_PTR)IDC_LIST_HEADER, g_inst, nullptr);
+      g_listHeader = CreateWindowW(
+          L"STATIC", L"Próximos eventos",
+          WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, 0, 0, 0, 0, hwnd,
+          (HMENU)(INT_PTR)IDC_LIST_HEADER, g_inst, nullptr);
       CreateWindowW(L"STATIC", L"Buscar:", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, 0, 0, 0, 0,
                     hwnd, (HMENU)(INT_PTR)IDC_SEARCH_LABEL, g_inst, nullptr);
       g_searchEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
@@ -2312,6 +2434,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       if (nm->idFrom == IDC_MONTHCAL) {
         if (nm->code == MCN_SELECT || nm->code == MCN_SELCHANGE) {
           OnCalendarDaySelected();
+          return 0;
+        }
+        if (nm->code == MCN_VIEWCHANGE) {
+          EnsureVisibleMonthsLoaded();
           return 0;
         }
         if (nm->code == MCN_GETDAYSTATE) {
