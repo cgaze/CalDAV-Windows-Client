@@ -58,8 +58,13 @@ HFONT g_contentFontBold = nullptr;
 HACCEL g_accel = nullptr;
 std::wstring g_searchText;
 std::wstring g_selectedUid;
+std::wstring g_selectedCalendarId;
 
 ConnectionConfig g_cfg;
+std::vector<CalendarAccount> g_calendars;
+int g_defaultCalendar = 0;
+std::vector<CalendarAccount> g_liveCalendars;
+int g_liveDefaultCalendar = 0;
 std::unique_ptr<DemoStore> g_demo;
 CalDavClient g_client;
 std::vector<CalendarEvent> g_events;
@@ -82,6 +87,7 @@ bool g_exitRequested = false;
 bool g_ignoreCheckNotify = false;
 bool g_taskCheckBusy = false;
 std::wstring g_pendingCheckUid;
+std::wstring g_pendingCheckCalendarId;
 bool g_pendingCheckCompleted = false;
 int g_taskSortCol = 1;   // default: due date
 bool g_taskSortAsc = true;
@@ -106,23 +112,141 @@ std::wstring FiredAlarmsPath() {
   return AppDataDir() + L"\\fired_alarms.txt";
 }
 
+std::wstring MakeCalendarId(const std::wstring& calendarUrl) {
+  return calendarUrl;
+}
+
+CalendarAccount* CalendarById(const std::wstring& id) {
+  if (id.empty()) return nullptr;
+  for (auto& c : g_calendars) {
+    if (c.id == id) return &c;
+  }
+  return nullptr;
+}
+
+CalendarAccount* DefaultCalendarAccount() {
+  if (g_calendars.empty()) return nullptr;
+  if (g_defaultCalendar < 0 || g_defaultCalendar >= (int)g_calendars.size()) g_defaultCalendar = 0;
+  return &g_calendars[g_defaultCalendar];
+}
+
+int EnabledCalendarCount() {
+  int n = 0;
+  for (const auto& c : g_calendars) {
+    if (c.enabled) ++n;
+  }
+  return n;
+}
+
+bool ShowCalendarColumn() {
+  return EnabledCalendarCount() > 1 || (g_cfg.demoMode && g_calendars.size() > 1);
+}
+
+ConnectionConfig ConfigForAccount(const CalendarAccount& account) {
+  ConnectionConfig cfg = g_cfg;
+  cfg.serverUrl = account.serverUrl;
+  cfg.username = account.username;
+  cfg.password = account.password;
+  cfg.calendarUrl = account.calendarUrl;
+  cfg.rememberPassword = account.rememberPassword;
+  cfg.demoMode = false;
+  return cfg;
+}
+
+void SyncCfgFromDefaultCalendar() {
+  CalendarAccount* cal = DefaultCalendarAccount();
+  if (!cal) {
+    if (!g_cfg.demoMode) {
+      g_cfg.calendarUrl.clear();
+    }
+    return;
+  }
+  g_cfg.serverUrl = cal->serverUrl;
+  g_cfg.username = cal->username;
+  g_cfg.password = cal->password;
+  g_cfg.calendarUrl = cal->calendarUrl;
+  g_cfg.rememberPassword = cal->rememberPassword;
+}
+
+void EnsureDemoCalendars() {
+  g_calendars.clear();
+  CalendarAccount personal;
+  personal.id = L"demo://personal/";
+  personal.displayName = L"Personal";
+  personal.serverUrl = L"demo://";
+  personal.calendarUrl = personal.id;
+  personal.enabled = true;
+  CalendarAccount work;
+  work.id = L"demo://trabajo/";
+  work.displayName = L"Trabajo";
+  work.serverUrl = L"demo://";
+  work.calendarUrl = work.id;
+  work.enabled = true;
+  g_calendars.push_back(std::move(personal));
+  g_calendars.push_back(std::move(work));
+  g_defaultCalendar = 0;
+  g_cfg.calendarUrl = L"demo://";
+}
+
+bool CalendarUrlAlreadyAdded(const std::wstring& url) {
+  for (const auto& c : g_calendars) {
+    if (c.calendarUrl == url) return true;
+  }
+  return false;
+}
+
 void PersistPassword() {
-  if (g_cfg.demoMode) return;
-  if (g_cfg.rememberPassword && !g_cfg.password.empty() && !g_cfg.username.empty()) {
-    SaveStoredPassword(g_cfg.serverUrl, g_cfg.username, g_cfg.password);
-  } else if (!g_cfg.username.empty()) {
-    DeleteStoredPassword(g_cfg.serverUrl, g_cfg.username);
+  const auto& persist = g_cfg.demoMode ? g_liveCalendars : g_calendars;
+  for (const auto& cal : persist) {
+    if (cal.username.empty()) continue;
+    if (cal.rememberPassword && !cal.password.empty()) {
+      SaveStoredPassword(cal.serverUrl, cal.username, cal.password);
+    } else {
+      bool stillUsed = false;
+      for (const auto& other : persist) {
+        if (other.rememberPassword && other.serverUrl == cal.serverUrl &&
+            other.username == cal.username) {
+          stillUsed = true;
+          break;
+        }
+      }
+      if (!stillUsed) DeleteStoredPassword(cal.serverUrl, cal.username);
+    }
   }
 }
 
 void SaveSettings() {
   const std::wstring path = SettingsPath();
+  SyncCfgFromDefaultCalendar();
   WritePrivateProfileStringW(L"conexion", L"url", g_cfg.serverUrl.c_str(), path.c_str());
   WritePrivateProfileStringW(L"conexion", L"usuario", g_cfg.username.c_str(), path.c_str());
   WritePrivateProfileStringW(L"conexion", L"calendario", g_cfg.calendarUrl.c_str(), path.c_str());
   WritePrivateProfileStringW(L"conexion", L"demo", g_cfg.demoMode ? L"1" : L"0", path.c_str());
   WritePrivateProfileStringW(L"conexion", L"recordar", g_cfg.rememberPassword ? L"1" : L"0",
                              path.c_str());
+  const auto& persist = g_cfg.demoMode ? g_liveCalendars : g_calendars;
+  const int persistDefault = g_cfg.demoMode ? g_liveDefaultCalendar : g_defaultCalendar;
+  const int oldCount = (int)GetPrivateProfileIntW(L"conexion", L"calendarios", 0, path.c_str());
+  WritePrivateProfileStringW(L"conexion", L"calendarios", std::to_wstring((int)persist.size()).c_str(),
+                             path.c_str());
+  WritePrivateProfileStringW(L"conexion", L"predeterminado", std::to_wstring(persistDefault).c_str(),
+                             path.c_str());
+  for (int i = 0; i < (int)persist.size(); ++i) {
+    const auto& cal = persist[i];
+    const std::wstring section = L"calendario" + std::to_wstring(i);
+    WritePrivateProfileStringW(section.c_str(), L"id", cal.id.c_str(), path.c_str());
+    WritePrivateProfileStringW(section.c_str(), L"nombre", cal.displayName.c_str(), path.c_str());
+    WritePrivateProfileStringW(section.c_str(), L"url", cal.serverUrl.c_str(), path.c_str());
+    WritePrivateProfileStringW(section.c_str(), L"usuario", cal.username.c_str(), path.c_str());
+    WritePrivateProfileStringW(section.c_str(), L"calendario", cal.calendarUrl.c_str(), path.c_str());
+    WritePrivateProfileStringW(section.c_str(), L"activo", cal.enabled ? L"1" : L"0", path.c_str());
+    WritePrivateProfileStringW(section.c_str(), L"recordar", cal.rememberPassword ? L"1" : L"0",
+                               path.c_str());
+  }
+  for (int i = (int)persist.size(); i < oldCount; ++i) {
+    const std::wstring section = L"calendario" + std::to_wstring(i);
+    WritePrivateProfileStringW(section.c_str(), nullptr, nullptr, path.c_str());
+  }
   WritePrivateProfileStringW(L"ui", L"bandeja", g_cfg.closeToTray ? L"1" : L"0", path.c_str());
   WritePrivateProfileStringW(L"ui", L"notificaciones", g_cfg.systemNotifications ? L"1" : L"0",
                              path.c_str());
@@ -131,8 +255,32 @@ void SaveSettings() {
   WritePrivateProfileStringW(L"ui", L"task_sort_col", std::to_wstring(g_taskSortCol).c_str(),
                              path.c_str());
   WritePrivateProfileStringW(L"ui", L"task_sort_asc", g_taskSortAsc ? L"1" : L"0", path.c_str());
-  // Password goes to Windows Credential Manager, never to settings.ini.
   PersistPassword();
+}
+
+void LoadCalendarAccount(const std::wstring& path, int index, CalendarAccount& cal) {
+  const std::wstring section = L"calendario" + std::to_wstring(index);
+  wchar_t buf[1024]{};
+  GetPrivateProfileStringW(section.c_str(), L"id", L"", buf, 1024, path.c_str());
+  cal.id = buf;
+  GetPrivateProfileStringW(section.c_str(), L"nombre", L"", buf, 1024, path.c_str());
+  cal.displayName = buf;
+  GetPrivateProfileStringW(section.c_str(), L"url", L"https://", buf, 1024, path.c_str());
+  cal.serverUrl = buf;
+  GetPrivateProfileStringW(section.c_str(), L"usuario", L"", buf, 1024, path.c_str());
+  cal.username = buf;
+  GetPrivateProfileStringW(section.c_str(), L"calendario", L"", buf, 1024, path.c_str());
+  cal.calendarUrl = buf;
+  GetPrivateProfileStringW(section.c_str(), L"activo", L"1", buf, 1024, path.c_str());
+  cal.enabled = (buf[0] == L'1');
+  GetPrivateProfileStringW(section.c_str(), L"recordar", L"1", buf, 1024, path.c_str());
+  cal.rememberPassword = (buf[0] == L'1');
+  if (cal.id.empty()) cal.id = MakeCalendarId(cal.calendarUrl);
+  if (cal.displayName.empty()) cal.displayName = L"Calendario";
+  cal.password.clear();
+  if (cal.rememberPassword && !cal.username.empty()) {
+    LoadStoredPassword(cal.serverUrl, cal.username, cal.password);
+  }
 }
 
 void LoadSettings() {
@@ -157,14 +305,41 @@ void LoadSettings() {
   if (g_cfg.autoRefreshMinutes < 0) g_cfg.autoRefreshMinutes = 0;
   if (g_cfg.autoRefreshMinutes > 120) g_cfg.autoRefreshMinutes = 120;
   g_taskSortCol = (int)GetPrivateProfileIntW(L"ui", L"task_sort_col", 1, path.c_str());
-  if (g_taskSortCol < 0 || g_taskSortCol > 3) g_taskSortCol = 1;
+  if (g_taskSortCol < 0 || g_taskSortCol > 4) g_taskSortCol = 1;
   GetPrivateProfileStringW(L"ui", L"task_sort_asc", L"1", buf, 1024, path.c_str());
   g_taskSortAsc = (buf[0] == L'1');
 
-  g_cfg.password.clear();
-  if (g_cfg.rememberPassword && !g_cfg.demoMode && !g_cfg.username.empty()) {
-    LoadStoredPassword(g_cfg.serverUrl, g_cfg.username, g_cfg.password);
+  g_calendars.clear();
+  g_liveCalendars.clear();
+  g_defaultCalendar = (int)GetPrivateProfileIntW(L"conexion", L"predeterminado", 0, path.c_str());
+  const int storedCount = (int)GetPrivateProfileIntW(L"conexion", L"calendarios", -1, path.c_str());
+  if (storedCount > 0) {
+    for (int i = 0; i < storedCount; ++i) {
+      CalendarAccount cal;
+      LoadCalendarAccount(path, i, cal);
+      if (!cal.calendarUrl.empty()) g_calendars.push_back(std::move(cal));
+    }
+  } else if (!g_cfg.demoMode &&
+             (!g_cfg.calendarUrl.empty() ||
+              (!g_cfg.serverUrl.empty() && g_cfg.serverUrl != L"https://"))) {
+    CalendarAccount cal;
+    cal.serverUrl = g_cfg.serverUrl;
+    cal.username = g_cfg.username;
+    cal.calendarUrl = g_cfg.calendarUrl.empty() ? g_cfg.serverUrl : g_cfg.calendarUrl;
+    cal.id = MakeCalendarId(cal.calendarUrl);
+    cal.displayName = L"Calendario";
+    cal.rememberPassword = g_cfg.rememberPassword;
+    cal.enabled = true;
+    if (cal.rememberPassword && !cal.username.empty()) {
+      LoadStoredPassword(cal.serverUrl, cal.username, cal.password);
+    }
+    g_calendars.push_back(std::move(cal));
   }
+  if (g_defaultCalendar < 0 || g_defaultCalendar >= (int)g_calendars.size()) g_defaultCalendar = 0;
+  g_liveCalendars = g_calendars;
+  g_liveDefaultCalendar = g_defaultCalendar;
+  if (g_cfg.demoMode) EnsureDemoCalendars();
+  SyncCfgFromDefaultCalendar();
 }
 
 void HideTrayIcon() {
@@ -282,7 +457,7 @@ void RefreshList();
 void Layout(HWND hwnd);
 void LoadEvents(bool quiet = false);
 void LoadTasks(bool quiet = false);
-void SetTaskCompleted(const std::wstring& uid, bool completed);
+void SetTaskCompleted(const std::wstring& uid, const std::wstring& calendarId, bool completed);
 void EnsureVisibleMonthsLoaded();
 std::wstring FormatLoadedRangeLabel();
 std::wstring ToLowerCopy(std::wstring s);
@@ -304,22 +479,26 @@ void OnAutoRefreshTick() {
   SetStatus(L"Actualizado automáticamente.");
 }
 
-int FindTaskIndexByUid(const std::wstring& uid) {
+int FindTaskIndexByUid(const std::wstring& uid, const std::wstring& calendarId = L"") {
   if (uid.empty()) return -1;
   for (int i = 0; i < (int)g_tasks.size(); ++i) {
-    if (g_tasks[i].uid == uid) return i;
+    if (g_tasks[i].uid != uid) continue;
+    if (!calendarId.empty() && g_tasks[i].calendarId != calendarId) continue;
+    return i;
   }
   return -1;
 }
 
-void QueueTaskCheck(const std::wstring& uid, bool completed) {
+void QueueTaskCheck(const std::wstring& uid, const std::wstring& calendarId, bool completed) {
   if (!g_main || uid.empty() || g_taskCheckBusy) return;
   g_pendingCheckUid = uid;
+  g_pendingCheckCalendarId = calendarId;
   g_pendingCheckCompleted = completed;
   g_taskCheckBusy = true;
   if (!PostMessageW(g_main, WM_TASK_CHECK, 0, 0)) {
     g_taskCheckBusy = false;
     g_pendingCheckUid.clear();
+    g_pendingCheckCalendarId.clear();
   }
 }
 
@@ -381,6 +560,15 @@ bool CompareTasksForSort(int ia, int ib) {
         cmp = 1;
       break;
     }
+    case 4: {  // calendar
+      std::wstring ta = ToLowerCopy(a.calendarName);
+      std::wstring tb = ToLowerCopy(b.calendarName);
+      if (ta < tb)
+        cmp = -1;
+      else if (ta > tb)
+        cmp = 1;
+      break;
+    }
     default:
       break;
   }
@@ -407,7 +595,8 @@ void UpdateTaskSortHeaderArrows() {
 }
 
 void OnTaskColumnClick(int col) {
-  if (col < 0 || col > 3) return;
+  const int maxCol = ShowCalendarColumn() ? 4 : 3;
+  if (col < 0 || col > maxCol) return;
   if (g_taskSortCol == col) {
     g_taskSortAsc = !g_taskSortAsc;
   } else {
@@ -480,6 +669,8 @@ void UpdateWindowChrome() {
     title += g_showTasks ? L" — Tareas" : L" — Eventos";
     if (g_cfg.demoMode)
       title += L" · demo";
+    else if (EnabledCalendarCount() > 1)
+      title += L" · " + std::to_wstring(EnabledCalendarCount()) + L" calendarios";
     else if (!g_cfg.username.empty())
       title += L" · " + g_cfg.username;
   } else {
@@ -487,7 +678,7 @@ void UpdateWindowChrome() {
   }
   SetWindowTextW(g_main, title.c_str());
   if (HWND connect = GetDlgItem(g_main, IDC_BTN_CONNECT)) {
-    SetWindowTextW(connect, g_connected ? L"Cuenta…" : L"Conectar…");
+    SetWindowTextW(connect, g_connected ? L"Calendarios…" : L"Conectar…");
   }
 }
 
@@ -734,6 +925,11 @@ void SetupListColumns() {
     col.pszText = (LPWSTR)L"Prioridad";
     col.cx = 90;
     ListView_InsertColumn(g_list, 3, &col);
+    if (ShowCalendarColumn()) {
+      col.pszText = (LPWSTR)L"Calendario";
+      col.cx = 110;
+      ListView_InsertColumn(g_list, 4, &col);
+    }
   } else {
     col.pszText = (LPWSTR)L"Título";
     col.cx = 220;
@@ -750,6 +946,11 @@ void SetupListColumns() {
     col.pszText = (LPWSTR)L"Avisos";
     col.cx = 100;
     ListView_InsertColumn(g_list, 4, &col);
+    if (ShowCalendarColumn()) {
+      col.pszText = (LPWSTR)L"Calendario";
+      col.cx = 110;
+      ListView_InsertColumn(g_list, 5, &col);
+    }
   }
 }
 
@@ -773,12 +974,16 @@ void RememberSelectionUid() {
   const int idx = SelectedIndex();
   if (idx < 0) {
     g_selectedUid.clear();
+    g_selectedCalendarId.clear();
     return;
   }
-  if (g_showTasks)
+  if (g_showTasks) {
     g_selectedUid = g_tasks[idx].uid;
-  else
+    g_selectedCalendarId = g_tasks[idx].calendarId;
+  } else {
     g_selectedUid = g_events[idx].uid;
+    g_selectedCalendarId = g_events[idx].calendarId;
+  }
 }
 
 void RestoreSelectionUid() {
@@ -791,12 +996,18 @@ void RestoreSelectionUid() {
     if (!ListView_GetItem(g_list, &item)) continue;
     const int idx = (int)item.lParam;
     const std::wstring* uid = nullptr;
+    const std::wstring* calId = nullptr;
     if (g_showTasks) {
-      if (idx >= 0 && idx < (int)g_tasks.size()) uid = &g_tasks[idx].uid;
+      if (idx >= 0 && idx < (int)g_tasks.size()) {
+        uid = &g_tasks[idx].uid;
+        calId = &g_tasks[idx].calendarId;
+      }
     } else if (idx >= 0 && idx < (int)g_events.size()) {
       uid = &g_events[idx].uid;
+      calId = &g_events[idx].calendarId;
     }
-    if (uid && *uid == g_selectedUid) {
+    if (uid && *uid == g_selectedUid &&
+        (g_selectedCalendarId.empty() || (calId && *calId == g_selectedCalendarId))) {
       ListView_SetItemState(g_list, row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
       ListView_EnsureVisible(g_list, row, FALSE);
       return;
@@ -835,7 +1046,7 @@ void RefreshList() {
         ++hidden;
         continue;
       }
-      if (!MatchesSearch(t.title + L" " + t.description)) continue;
+      if (!MatchesSearch(t.title + L" " + t.description + L" " + t.calendarName)) continue;
       indices.push_back(i);
     }
     std::sort(indices.begin(), indices.end(), CompareTasksForSort);
@@ -855,6 +1066,8 @@ void RefreshList() {
       ListView_SetItemText(g_list, row, 1, const_cast<LPWSTR>(due.c_str()));
       ListView_SetItemText(g_list, row, 2, const_cast<LPWSTR>(st.c_str()));
       ListView_SetItemText(g_list, row, 3, const_cast<LPWSTR>(pr.c_str()));
+      if (ShowCalendarColumn())
+        ListView_SetItemText(g_list, row, 4, const_cast<LPWSTR>(t.calendarName.c_str()));
       ListView_SetCheckState(g_list, row, t.IsCompleted());
       ++row;
       ++visible;
@@ -883,7 +1096,9 @@ void RefreshList() {
       ++hidden;
       continue;
     }
-    if (!MatchesSearch(ev.title + L" " + ev.location + L" " + ev.description)) continue;
+    if (!MatchesSearch(ev.title + L" " + ev.location + L" " + ev.description + L" " +
+                       ev.calendarName))
+      continue;
     if (visible >= kMaxVisibleEvents) {
       ++truncated;
       continue;
@@ -903,6 +1118,8 @@ void RefreshList() {
     std::wstring avisos =
         ev.alarms.empty() ? L"—" : (std::to_wstring(ev.alarms.size()) + L" aviso(s)");
     ListView_SetItemText(g_list, row, 4, const_cast<LPWSTR>(avisos.c_str()));
+    if (ShowCalendarColumn())
+      ListView_SetItemText(g_list, row, 5, const_cast<LPWSTR>(ev.calendarName.c_str()));
     ++row;
     ++visible;
   }
@@ -1025,15 +1242,44 @@ std::wstring RangeEnd() {
   return FormatUtcRangeBound(g_loadedEnd, true);
 }
 
+bool CalendarItemVisible(const std::wstring& calendarId) {
+  if (calendarId.empty()) return true;
+  CalendarAccount* cal = CalendarById(calendarId);
+  return !cal || cal->enabled;
+}
+
+ConnectionConfig ConfigForItem(const std::wstring& calendarId) {
+  if (CalendarAccount* cal = CalendarById(calendarId)) return ConfigForAccount(*cal);
+  if (CalendarAccount* cal = DefaultCalendarAccount()) return ConfigForAccount(*cal);
+  return g_cfg;
+}
+
 void LoadTasks(bool quiet) {
   try {
+    g_tasks.clear();
+    std::wstring errors;
     if (g_cfg.demoMode) {
       if (!g_demo) g_demo = std::make_unique<DemoStore>();
-      g_tasks = g_demo->ListTasks();
+      for (auto& t : g_demo->ListTasks()) {
+        if (CalendarItemVisible(t.calendarId)) g_tasks.push_back(std::move(t));
+      }
     } else {
-      g_tasks = g_client.ListTasks(g_cfg);
-      if (!quiet && g_tasks.empty() && !g_client.LastError().empty()) {
-        MessageBoxW(g_main, g_client.LastError().c_str(), L"Tareas", MB_ICONINFORMATION);
+      for (const auto& cal : g_calendars) {
+        if (!cal.enabled) continue;
+        auto cfg = ConfigForAccount(cal);
+        auto tasks = g_client.ListTasks(cfg);
+        if (tasks.empty() && !g_client.LastError().empty()) {
+          if (!errors.empty()) errors += L"\n";
+          errors += cal.displayName + L": " + g_client.LastError();
+        }
+        for (auto& t : tasks) {
+          t.calendarId = cal.id;
+          t.calendarName = cal.displayName;
+          g_tasks.push_back(std::move(t));
+        }
+      }
+      if (!quiet && g_tasks.empty() && !errors.empty()) {
+        MessageBoxW(g_main, errors.c_str(), L"Tareas", MB_ICONINFORMATION);
       }
     }
     RefreshList();
@@ -1050,33 +1296,62 @@ void LoadEvents(bool quiet) {
     ExpandLoadedRangeToVisibleMonths();
     if (g_cfg.demoMode) {
       if (!g_demo) g_demo = std::make_unique<DemoStore>();
-      g_events = g_demo->List();
-      g_tasks = g_demo->ListTasks();
+      g_events.clear();
+      g_tasks.clear();
+      for (auto& ev : g_demo->List()) {
+        if (CalendarItemVisible(ev.calendarId)) g_events.push_back(std::move(ev));
+      }
+      for (auto& t : g_demo->ListTasks()) {
+        if (CalendarItemVisible(t.calendarId)) g_tasks.push_back(std::move(t));
+      }
       SetStatus(L"Modo demo — " + std::to_wstring(g_events.size()) + L" eventos / " +
-                std::to_wstring(g_tasks.size()) + L" tareas · cargado " + FormatLoadedRangeLabel() +
-                L".");
+                std::to_wstring(g_tasks.size()) + L" tareas · " +
+                std::to_wstring(EnabledCalendarCount()) + L" calendarios · cargado " +
+                FormatLoadedRangeLabel() + L".");
     } else {
-      g_events = g_client.ListEvents(g_cfg, RangeStart(), RangeEnd());
-      g_tasks = g_client.ListTasks(g_cfg);
+      g_events.clear();
+      g_tasks.clear();
+      std::wstring errors;
+      for (const auto& cal : g_calendars) {
+        if (!cal.enabled) continue;
+        auto cfg = ConfigForAccount(cal);
+        auto events = g_client.ListEvents(cfg, RangeStart(), RangeEnd());
+        if (events.empty() && !g_client.LastError().empty()) {
+          if (!errors.empty()) errors += L"\n";
+          errors += cal.displayName + L": " + g_client.LastError();
+        }
+        for (auto& ev : events) {
+          ev.calendarId = cal.id;
+          ev.calendarName = cal.displayName;
+          g_events.push_back(std::move(ev));
+        }
+        auto tasks = g_client.ListTasks(cfg);
+        for (auto& t : tasks) {
+          t.calendarId = cal.id;
+          t.calendarName = cal.displayName;
+          g_tasks.push_back(std::move(t));
+        }
+      }
+      std::sort(g_events.begin(), g_events.end(),
+                [](const CalendarEvent& a, const CalendarEvent& b) { return a.startIso < b.startIso; });
       if (g_events.empty() && !g_showTasks) {
-        std::wstring msg = g_client.LastError();
+        std::wstring msg = errors;
         if (msg.empty()) {
           msg = L"No hay eventos en el periodo cargado (";
           msg += FormatLoadedRangeLabel();
-          msg += L") en:\n";
-          msg += g_cfg.calendarUrl;
-          msg += L"\n\nNavegue el calendario a otro mes para ampliar la carga.";
+          msg += L") en los calendarios visibles.\n\nNavegue el calendario a otro mes para ampliar la carga.";
         }
         if (!quiet) MessageBoxW(g_main, msg.c_str(), L"Sin eventos", MB_ICONINFORMATION);
-        SetStatus(L"0 eventos · cargado " + FormatLoadedRangeLabel() + L" — " + g_cfg.calendarUrl);
+        SetStatus(L"0 eventos · cargado " + FormatLoadedRangeLabel());
       } else {
-        SetStatus(L"Conectado («" +
-                  (g_cfg.calendarUrl.size() > 48
-                       ? (L"…" + g_cfg.calendarUrl.substr(g_cfg.calendarUrl.size() - 48))
-                       : g_cfg.calendarUrl) +
-                  L"») — " + std::to_wstring(g_events.size()) + L" eventos / " +
+        SetStatus(std::to_wstring(EnabledCalendarCount()) + L" calendarios — " +
+                  std::to_wstring(g_events.size()) + L" eventos / " +
                   std::to_wstring(g_tasks.size()) + L" tareas · cargado " +
                   FormatLoadedRangeLabel() + L".");
+        if (!quiet && !errors.empty()) {
+          MessageBoxW(g_main, errors.c_str(), L"Algunos calendarios no se pudieron cargar",
+                      MB_ICONWARNING);
+        }
       }
     }
     RefreshList();
@@ -1225,80 +1500,81 @@ void ResizeListColumns() {
   const int total = rc.right - rc.left;
   if (total < 80) return;
   if (g_showTasks) {
-    const int due = 140, st = 120, pri = 90;
-    int title = total - due - st - pri - 4;
+    const int due = 140, st = 120, pri = 90, cal = ShowCalendarColumn() ? 110 : 0;
+    int title = total - due - st - pri - cal - 4;
     if (title < 120) title = 120;
     ListView_SetColumnWidth(g_list, 0, title);
     ListView_SetColumnWidth(g_list, 1, due);
     ListView_SetColumnWidth(g_list, 2, st);
     ListView_SetColumnWidth(g_list, 3, pri);
+    if (cal) ListView_SetColumnWidth(g_list, 4, cal);
   } else {
-    const int start = 130, end = 130, place = 120, avisos = 90;
-    int title = total - start - end - place - avisos - 4;
+    const int start = 130, end = 130, place = 120, avisos = 90, cal = ShowCalendarColumn() ? 110 : 0;
+    int title = total - start - end - place - avisos - cal - 4;
     if (title < 100) title = 100;
     ListView_SetColumnWidth(g_list, 0, title);
     ListView_SetColumnWidth(g_list, 1, start);
     ListView_SetColumnWidth(g_list, 2, end);
     ListView_SetColumnWidth(g_list, 3, place);
     ListView_SetColumnWidth(g_list, 4, avisos);
+    if (cal) ListView_SetColumnWidth(g_list, 5, cal);
   }
 }
 
+struct ConnectDlgData {
+  CalendarAccount account;
+  bool editing = false;
+  std::vector<DiscoveredCalendar> discovered;
+};
+
+struct PickCalDlgData {
+  std::vector<DiscoveredCalendar> calendars;
+  std::vector<char> selected;
+};
+
 INT_PTR CALLBACK ConnectDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+  ConnectDlgData* data = reinterpret_cast<ConnectDlgData*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
   switch (msg) {
     case WM_INITDIALOG: {
-      SetDlgItemTextW(hwnd, IDC_URL, g_cfg.serverUrl.c_str());
-      SetDlgItemTextW(hwnd, IDC_USER, g_cfg.username.c_str());
-      SetDlgItemTextW(hwnd, IDC_PASS, g_cfg.password.c_str());
-      CheckDlgButton(hwnd, IDC_DEMO, g_cfg.demoMode ? BST_CHECKED : BST_UNCHECKED);
+      data = reinterpret_cast<ConnectDlgData*>(lParam);
+      SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)data);
+      SetDlgItemTextW(hwnd, IDC_CONNECT_NAME, data->account.displayName.c_str());
+      SetDlgItemTextW(hwnd, IDC_URL,
+                      data->account.serverUrl.empty() ? L"https://" : data->account.serverUrl.c_str());
+      SetDlgItemTextW(hwnd, IDC_USER, data->account.username.c_str());
+      SetDlgItemTextW(hwnd, IDC_PASS, data->account.password.c_str());
       CheckDlgButton(hwnd, IDC_REMEMBER_PASS,
-                     g_cfg.rememberPassword ? BST_CHECKED : BST_UNCHECKED);
-      SetWindowTextW(hwnd, g_connected ? L"Cuenta CalDAV" : L"Conexión CalDAV");
-      SyncConnectDemoFields(hwnd);
+                     data->account.rememberPassword ? BST_CHECKED : BST_UNCHECKED);
+      ShowWindow(GetDlgItem(hwnd, IDC_DEMO), SW_HIDE);
+      SetWindowTextW(hwnd, data->editing ? L"Editar calendario" : L"Añadir calendario");
       return TRUE;
     }
     case WM_COMMAND: {
       const int id = LOWORD(wParam);
-      if (id == IDC_DEMO && HIWORD(wParam) == BN_CLICKED) {
-        SyncConnectDemoFields(hwnd);
-        return TRUE;
-      }
       if (id == IDC_CONNECT_CANCEL || id == IDCANCEL) {
         EndDialog(hwnd, IDCANCEL);
         return TRUE;
       }
       if (id == IDC_CONNECT_OK || id == IDOK) {
         wchar_t buf[1024]{};
+        GetDlgItemTextW(hwnd, IDC_CONNECT_NAME, buf, 1024);
+        data->account.displayName = buf;
         GetDlgItemTextW(hwnd, IDC_URL, buf, 1024);
-        g_cfg.serverUrl = buf;
+        data->account.serverUrl = buf;
         GetDlgItemTextW(hwnd, IDC_USER, buf, 1024);
-        g_cfg.username = buf;
+        data->account.username = buf;
         GetDlgItemTextW(hwnd, IDC_PASS, buf, 1024);
-        g_cfg.password = buf;
+        data->account.password = buf;
         SecureZeroMemory(buf, sizeof(buf));
-        g_cfg.demoMode = IsDlgButtonChecked(hwnd, IDC_DEMO) == BST_CHECKED;
-        g_cfg.rememberPassword = IsDlgButtonChecked(hwnd, IDC_REMEMBER_PASS) == BST_CHECKED;
+        data->account.rememberPassword =
+            IsDlgButtonChecked(hwnd, IDC_REMEMBER_PASS) == BST_CHECKED;
 
-        if (g_cfg.demoMode) {
-          g_demo = std::make_unique<DemoStore>();
-          g_cfg.calendarUrl = L"demo://";
-          g_connected = true;
-          // Demo does not need a stored password.
-          if (!g_cfg.username.empty())
-            DeleteStoredPassword(g_cfg.serverUrl, g_cfg.username);
-          SaveSettings();
-          EndDialog(hwnd, IDOK);
+        if (data->account.serverUrl.empty() || data->account.username.empty()) {
+          MessageBoxW(hwnd, L"Indique URL y usuario.", L"Conexión", MB_ICONINFORMATION);
           return TRUE;
         }
-
-        if (g_cfg.serverUrl.empty() || g_cfg.username.empty()) {
-          MessageBoxW(hwnd, L"Indique URL y usuario, o active modo demo.", L"Conexión",
-                      MB_ICONINFORMATION);
-          return TRUE;
-        }
-        // Basic Auth over plain HTTP is equivalent to sending the password in cleartext.
         {
-          std::wstring urlLower = g_cfg.serverUrl;
+          std::wstring urlLower = data->account.serverUrl;
           CharLowerBuffW(urlLower.data(), (DWORD)urlLower.size());
           if (urlLower.rfind(L"http://", 0) == 0) {
             const int ans = MessageBoxW(
@@ -1309,36 +1585,293 @@ INT_PTR CALLBACK ConnectDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             if (ans != IDYES) return TRUE;
           }
         }
-        if (g_cfg.password.empty()) {
-          // Retry vault in case URL/user changed since last load.
-          LoadStoredPassword(g_cfg.serverUrl, g_cfg.username, g_cfg.password);
+        if (data->account.password.empty()) {
+          LoadStoredPassword(data->account.serverUrl, data->account.username, data->account.password);
         }
-        if (g_cfg.password.empty()) {
+        if (data->account.password.empty()) {
           MessageBoxW(hwnd, L"Indique la contraseña (o active «Recordar contraseña» tras conectar).",
                       L"Conexión", MB_ICONINFORMATION);
           return TRUE;
         }
 
+        ConnectionConfig cfg = ConfigForAccount(data->account);
         SetCursor(LoadCursor(nullptr, IDC_WAIT));
-        auto result = g_client.Connect(g_cfg);
+        auto discovered = g_client.DiscoverCalendars(cfg);
         SetCursor(LoadCursor(nullptr, IDC_ARROW));
-        if (!result.ok) {
-          MessageBoxW(hwnd, result.error.c_str(), L"Conexión fallida", MB_ICONERROR);
+        if (!discovered.ok) {
+          MessageBoxW(hwnd, discovered.error.c_str(), L"Conexión fallida", MB_ICONERROR);
           return TRUE;
         }
-        g_cfg.calendarUrl = result.calendarUrl;
-        g_connected = true;
+        data->discovered = discovered.calendars;
+        if (!discovered.warning.empty()) {
+          MessageBoxW(hwnd, discovered.warning.c_str(), L"Conexión", MB_ICONINFORMATION);
+        }
+        EndDialog(hwnd, IDOK);
+        return TRUE;
+      }
+      break;
+    }
+  }
+  return FALSE;
+}
+
+INT_PTR CALLBACK PickCalDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+  PickCalDlgData* data = reinterpret_cast<PickCalDlgData*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+  switch (msg) {
+    case WM_INITDIALOG: {
+      data = reinterpret_cast<PickCalDlgData*>(lParam);
+      SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)data);
+      HWND list = GetDlgItem(hwnd, IDC_PICK_LIST);
+      ListView_SetExtendedListViewStyle(list, LVS_EX_FULLROWSELECT | LVS_EX_CHECKBOXES);
+      LVCOLUMNW col{};
+      col.mask = LVCF_TEXT | LVCF_WIDTH;
+      col.pszText = (LPWSTR)L"Calendario";
+      col.cx = 140;
+      ListView_InsertColumn(list, 0, &col);
+      col.pszText = (LPWSTR)L"URL";
+      col.cx = 160;
+      ListView_InsertColumn(list, 1, &col);
+      data->selected.assign(data->calendars.size(), 1);
+      for (int i = 0; i < (int)data->calendars.size(); ++i) {
+        LVITEMW item{};
+        item.mask = LVIF_TEXT | LVIF_PARAM;
+        item.iItem = i;
+        item.pszText = const_cast<LPWSTR>(data->calendars[i].displayName.c_str());
+        item.lParam = i;
+        ListView_InsertItem(list, &item);
+        ListView_SetItemText(list, i, 1, const_cast<LPWSTR>(data->calendars[i].url.c_str()));
+        ListView_SetCheckState(list, i, TRUE);
+      }
+      return TRUE;
+    }
+    case WM_COMMAND: {
+      const int id = LOWORD(wParam);
+      if (id == IDC_PICK_CANCEL || id == IDCANCEL) {
+        EndDialog(hwnd, IDCANCEL);
+        return TRUE;
+      }
+      if (id == IDC_PICK_OK || id == IDOK) {
+        HWND list = GetDlgItem(hwnd, IDC_PICK_LIST);
+        bool any = false;
+        for (int i = 0; i < (int)data->calendars.size(); ++i) {
+          data->selected[i] = ListView_GetCheckState(list, i) ? 1 : 0;
+          if (data->selected[i]) any = true;
+        }
+        if (!any) {
+          MessageBoxW(hwnd, L"Marque al menos un calendario.", L"Elegir calendarios",
+                      MB_ICONINFORMATION);
+          return TRUE;
+        }
+        EndDialog(hwnd, IDOK);
+        return TRUE;
+      }
+      break;
+    }
+  }
+  return FALSE;
+}
+
+void RefreshCalendarsDlgList(HWND hwnd) {
+  HWND list = GetDlgItem(hwnd, IDC_CAL_LIST);
+  if (!list) return;
+  ListView_DeleteAllItems(list);
+  for (int i = 0; i < (int)g_calendars.size(); ++i) {
+    const auto& cal = g_calendars[i];
+    LVITEMW item{};
+    item.mask = LVIF_TEXT | LVIF_PARAM;
+    item.iItem = i;
+    item.pszText = const_cast<LPWSTR>(cal.displayName.c_str());
+    item.lParam = i;
+    ListView_InsertItem(list, &item);
+    ListView_SetItemText(list, i, 1, const_cast<LPWSTR>(cal.username.c_str()));
+    ListView_SetItemText(list, i, 2, const_cast<LPWSTR>(cal.enabled ? L"Sí" : L"No"));
+    ListView_SetItemText(list, i, 3, const_cast<LPWSTR>(i == g_defaultCalendar ? L"Sí" : L""));
+  }
+}
+
+int SelectedCalendarDlgIndex(HWND hwnd) {
+  HWND list = GetDlgItem(hwnd, IDC_CAL_LIST);
+  return ListView_GetNextItem(list, -1, LVNI_SELECTED);
+}
+
+void SyncCalendarsDlgDemo(HWND hwnd) {
+  const bool demo = IsDlgButtonChecked(hwnd, IDC_CAL_DEMO) == BST_CHECKED;
+  EnableWindow(GetDlgItem(hwnd, IDC_CAL_LIST), !demo);
+  EnableWindow(GetDlgItem(hwnd, IDC_CAL_ADD), !demo);
+  EnableWindow(GetDlgItem(hwnd, IDC_CAL_EDIT), !demo);
+  EnableWindow(GetDlgItem(hwnd, IDC_CAL_REMOVE), !demo);
+  EnableWindow(GetDlgItem(hwnd, IDC_CAL_DEFAULT), !demo);
+  EnableWindow(GetDlgItem(hwnd, IDC_CAL_TOGGLE), !demo);
+}
+
+bool AddDiscoveredCalendars(HWND owner, ConnectDlgData& data) {
+  std::vector<DiscoveredCalendar> chosen = data.discovered;
+  if (chosen.size() > 1) {
+    PickCalDlgData pick;
+    pick.calendars = chosen;
+    if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_PICKCALS), owner, PickCalDlgProc,
+                        (LPARAM)&pick) != IDOK) {
+      return false;
+    }
+    chosen.clear();
+    for (int i = 0; i < (int)pick.calendars.size(); ++i) {
+      if (pick.selected[i]) chosen.push_back(pick.calendars[i]);
+    }
+  }
+  int added = 0;
+  for (const auto& found : chosen) {
+    if (CalendarUrlAlreadyAdded(found.url)) continue;
+    CalendarAccount cal = data.account;
+    cal.calendarUrl = found.url;
+    cal.id = MakeCalendarId(found.url);
+    if (cal.displayName.empty() || chosen.size() > 1) cal.displayName = found.displayName;
+    if (cal.displayName.empty()) cal.displayName = L"Calendario";
+    cal.enabled = true;
+    g_calendars.push_back(std::move(cal));
+    ++added;
+  }
+  if (added == 0) {
+    MessageBoxW(owner, L"Esos calendarios ya estaban configurados.", L"Calendarios",
+                MB_ICONINFORMATION);
+    return false;
+  }
+  if (g_defaultCalendar < 0 || g_defaultCalendar >= (int)g_calendars.size()) g_defaultCalendar = 0;
+  return true;
+}
+
+INT_PTR CALLBACK CalendarsDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM) {
+  switch (msg) {
+    case WM_INITDIALOG: {
+      HWND list = GetDlgItem(hwnd, IDC_CAL_LIST);
+      ListView_SetExtendedListViewStyle(list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
+      LVCOLUMNW col{};
+      col.mask = LVCF_TEXT | LVCF_WIDTH;
+      col.pszText = (LPWSTR)L"Nombre";
+      col.cx = 110;
+      ListView_InsertColumn(list, 0, &col);
+      col.pszText = (LPWSTR)L"Usuario";
+      col.cx = 70;
+      ListView_InsertColumn(list, 1, &col);
+      col.pszText = (LPWSTR)L"Visible";
+      col.cx = 55;
+      ListView_InsertColumn(list, 2, &col);
+      col.pszText = (LPWSTR)L"Predet.";
+      col.cx = 55;
+      ListView_InsertColumn(list, 3, &col);
+      CheckDlgButton(hwnd, IDC_CAL_DEMO, g_cfg.demoMode ? BST_CHECKED : BST_UNCHECKED);
+      RefreshCalendarsDlgList(hwnd);
+      SyncCalendarsDlgDemo(hwnd);
+      return TRUE;
+    }
+    case WM_COMMAND: {
+      const int id = LOWORD(wParam);
+      if (id == IDC_CAL_DEMO && HIWORD(wParam) == BN_CLICKED) {
+        SyncCalendarsDlgDemo(hwnd);
+        return TRUE;
+      }
+      if (id == IDC_CAL_ADD) {
+        ConnectDlgData data;
+        data.account.serverUrl = g_cfg.serverUrl.empty() ? L"https://" : g_cfg.serverUrl;
+        data.account.username = g_cfg.username;
+        data.account.password = g_cfg.password;
+        data.account.rememberPassword = true;
+        if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_CONNECT), hwnd, ConnectDlgProc,
+                            (LPARAM)&data) == IDOK) {
+          AddDiscoveredCalendars(hwnd, data);
+          RefreshCalendarsDlgList(hwnd);
+        }
+        return TRUE;
+      }
+      if (id == IDC_CAL_EDIT) {
+        const int idx = SelectedCalendarDlgIndex(hwnd);
+        if (idx < 0 || idx >= (int)g_calendars.size()) {
+          MessageBoxW(hwnd, L"Seleccione un calendario.", L"Calendarios", MB_ICONINFORMATION);
+          return TRUE;
+        }
+        ConnectDlgData data;
+        data.editing = true;
+        data.account = g_calendars[idx];
+        if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_CONNECT), hwnd, ConnectDlgProc,
+                            (LPARAM)&data) == IDOK) {
+          CalendarAccount updated = data.account;
+          const DiscoveredCalendar* pick = nullptr;
+          for (const auto& found : data.discovered) {
+            if (found.url == g_calendars[idx].calendarUrl) {
+              pick = &found;
+              break;
+            }
+          }
+          if (!pick && !data.discovered.empty()) pick = &data.discovered[0];
+          if (pick) {
+            updated.calendarUrl = pick->url;
+            updated.id = MakeCalendarId(updated.calendarUrl);
+            if (updated.displayName.empty()) updated.displayName = pick->displayName;
+          }
+          updated.enabled = g_calendars[idx].enabled;
+          g_calendars[idx] = std::move(updated);
+          RefreshCalendarsDlgList(hwnd);
+        }
+        return TRUE;
+      }
+      if (id == IDC_CAL_REMOVE) {
+        const int idx = SelectedCalendarDlgIndex(hwnd);
+        if (idx < 0 || idx >= (int)g_calendars.size()) {
+          MessageBoxW(hwnd, L"Seleccione un calendario.", L"Calendarios", MB_ICONINFORMATION);
+          return TRUE;
+        }
+        g_calendars.erase(g_calendars.begin() + idx);
+        if (g_defaultCalendar >= (int)g_calendars.size()) g_defaultCalendar = 0;
+        RefreshCalendarsDlgList(hwnd);
+        return TRUE;
+      }
+      if (id == IDC_CAL_DEFAULT) {
+        const int idx = SelectedCalendarDlgIndex(hwnd);
+        if (idx < 0 || idx >= (int)g_calendars.size()) {
+          MessageBoxW(hwnd, L"Seleccione un calendario.", L"Calendarios", MB_ICONINFORMATION);
+          return TRUE;
+        }
+        g_defaultCalendar = idx;
+        RefreshCalendarsDlgList(hwnd);
+        return TRUE;
+      }
+      if (id == IDC_CAL_TOGGLE) {
+        const int idx = SelectedCalendarDlgIndex(hwnd);
+        if (idx < 0 || idx >= (int)g_calendars.size()) {
+          MessageBoxW(hwnd, L"Seleccione un calendario.", L"Calendarios", MB_ICONINFORMATION);
+          return TRUE;
+        }
+        g_calendars[idx].enabled = !g_calendars[idx].enabled;
+        RefreshCalendarsDlgList(hwnd);
+        return TRUE;
+      }
+      if (id == IDC_CAL_CLOSE || id == IDOK || id == IDCANCEL) {
+        const bool demo = IsDlgButtonChecked(hwnd, IDC_CAL_DEMO) == BST_CHECKED;
+        if (demo) {
+          if (!g_cfg.demoMode) {
+            g_liveCalendars = g_calendars;
+            g_liveDefaultCalendar = g_defaultCalendar;
+          }
+          g_cfg.demoMode = true;
+          EnsureDemoCalendars();
+          g_demo = std::make_unique<DemoStore>();
+        } else {
+          if (g_cfg.demoMode) {
+            g_calendars = g_liveCalendars;
+            g_defaultCalendar = g_liveDefaultCalendar;
+          } else {
+            g_liveCalendars = g_calendars;
+            g_liveDefaultCalendar = g_defaultCalendar;
+          }
+          g_cfg.demoMode = false;
+          if (g_calendars.empty()) {
+            MessageBoxW(hwnd, L"Añada al menos un calendario, o active el modo demo.", L"Calendarios",
+                        MB_ICONINFORMATION);
+            return TRUE;
+          }
+        }
+        SyncCfgFromDefaultCalendar();
         SaveSettings();
-        std::wstring msg = L"Calendario: " + result.calendarDisplayName + L"\n\nURL de colección:\n" +
-                           result.calendarUrl +
-                           L"\n\nSi no aparecen eventos, compruebe que esta URL sea la del "
-                           L"calendario (no solo la raíz del servidor) y pulse Actualizar.";
-        if (!g_client.LastError().empty())
-          msg += L"\n\n" + g_client.LastError();
-        if (g_cfg.rememberPassword)
-          msg += L"\n\nLa contraseña se guardó de forma segura en el Administrador de "
-                 L"credenciales de Windows.";
-        MessageBoxW(hwnd, msg.c_str(), L"Conexión", MB_ICONINFORMATION);
+        g_connected = demo || !g_calendars.empty();
         EndDialog(hwnd, IDOK);
         return TRUE;
       }
@@ -1461,6 +1994,47 @@ void UpdateEventTimePickersEnabled(HWND hwnd) {
   EnableWindow(GetDlgItem(hwnd, IDC_EV_END_TIME), !allDay);
 }
 
+void FillCalendarCombo(HWND hwnd, int comboId, const std::wstring& selectedId, bool enabled) {
+  HWND combo = GetDlgItem(hwnd, comboId);
+  if (!combo) return;
+  SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+  int sel = 0;
+  int added = 0;
+  for (const auto& cal : g_calendars) {
+    if (!cal.enabled && cal.id != selectedId) continue;
+    const int idx = (int)SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)cal.displayName.c_str());
+    SendMessageW(combo, CB_SETITEMDATA, idx, (LPARAM)added);
+    if (cal.id == selectedId) sel = idx;
+    ++added;
+  }
+  if (added == 0 && DefaultCalendarAccount()) {
+    SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)DefaultCalendarAccount()->displayName.c_str());
+  }
+  SendMessageW(combo, CB_SETCURSEL, sel, 0);
+  EnableWindow(combo, enabled);
+}
+
+bool ReadCalendarCombo(HWND hwnd, int comboId, std::wstring& idOut, std::wstring& nameOut) {
+  HWND combo = GetDlgItem(hwnd, comboId);
+  const int sel = combo ? (int)SendMessageW(combo, CB_GETCURSEL, 0, 0) : -1;
+  int visible = 0;
+  for (const auto& cal : g_calendars) {
+    if (!cal.enabled) continue;
+    if (visible == sel) {
+      idOut = cal.id;
+      nameOut = cal.displayName;
+      return true;
+    }
+    ++visible;
+  }
+  if (CalendarAccount* cal = DefaultCalendarAccount()) {
+    idOut = cal->id;
+    nameOut = cal->displayName;
+    return true;
+  }
+  return false;
+}
+
 INT_PTR CALLBACK EventDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
   EventDlgData* data = reinterpret_cast<EventDlgData*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
   switch (msg) {
@@ -1478,6 +2052,13 @@ INT_PTR CALLBACK EventDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
       UpdateEventTimePickersEnabled(hwnd);
       SetDlgItemTextW(hwnd, IDC_EV_ALARM_ADD, L"Añadir");
       RefreshAlarmList(hwnd, data->alarms);
+      if (data->ev->calendarId.empty()) {
+        if (CalendarAccount* cal = DefaultCalendarAccount()) {
+          data->ev->calendarId = cal->id;
+          data->ev->calendarName = cal->displayName;
+        }
+      }
+      FillCalendarCombo(hwnd, IDC_EV_CALENDAR, data->ev->calendarId, data->isNew);
       return TRUE;
     }
     case WM_COMMAND: {
@@ -1545,6 +2126,9 @@ INT_PTR CALLBACK EventDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         GetDlgItemTextW(hwnd, IDC_EV_DESC, buf, 2048);
         data->ev->description = buf;
         data->ev->alarms = data->alarms;
+        if (data->isNew) {
+          ReadCalendarCombo(hwnd, IDC_EV_CALENDAR, data->ev->calendarId, data->ev->calendarName);
+        }
         if (data->ev->title.empty() || data->ev->startIso.empty() || data->ev->endIso.empty()) {
           MessageBoxW(hwnd, L"Título, inicio y fin son obligatorios.", L"Evento", MB_ICONINFORMATION);
           return TRUE;
@@ -1565,8 +2149,9 @@ INT_PTR CALLBACK EventDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 }
 
 void DoConnect() {
-  if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_CONNECT), g_main, ConnectDlgProc, 0) == IDOK) {
+  if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_CALENDARS), g_main, CalendarsDlgProc, 0) == IDOK) {
     ResetLoadedEventRange();
+    SetupListColumns();
     LoadEvents();
     ArmAutoRefreshTimer();
   }
@@ -1617,6 +2202,13 @@ INT_PTR CALLBACK TaskDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
       SetEventDateTimePickers(hwnd, IDC_TASK_DUE_DATE, IDC_TASK_DUE_TIME,
                               noDue ? L"" : data->task->dueIso);
       UpdateTaskDueControls(hwnd);
+      if (data->task->calendarId.empty()) {
+        if (CalendarAccount* cal = DefaultCalendarAccount()) {
+          data->task->calendarId = cal->id;
+          data->task->calendarName = cal->displayName;
+        }
+      }
+      FillCalendarCombo(hwnd, IDC_TASK_CALENDAR, data->task->calendarId, data->isNew);
       return TRUE;
     }
     case WM_COMMAND: {
@@ -1662,6 +2254,9 @@ INT_PTR CALLBACK TaskDlgProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         if (data->task->title.empty()) {
           MessageBoxW(hwnd, L"El título es obligatorio.", L"Tarea", MB_ICONINFORMATION);
           return TRUE;
+        }
+        if (data->isNew) {
+          ReadCalendarCombo(hwnd, IDC_TASK_CALENDAR, data->task->calendarId, data->task->calendarName);
         }
         EndDialog(hwnd, IDOK);
         return TRUE;
@@ -1760,7 +2355,7 @@ void DoNew() {
       if (g_cfg.demoMode)
         g_demo->CreateTask(task);
       else
-        g_client.PutTask(g_cfg, task);
+        g_client.PutTask(ConfigForItem(task.calendarId), task);
       LoadTasks();
       SetStatus(L"Tarea creada.");
     } catch (const std::exception& ex) {
@@ -1792,7 +2387,7 @@ void DoNew() {
     if (g_cfg.demoMode) {
       g_demo->Create(ev);
     } else {
-      g_client.PutEvent(g_cfg, ev);
+      g_client.PutEvent(ConfigForItem(ev.calendarId), ev);
     }
     ExpandLoadedRangeToEvent(ev);
     LoadEvents();
@@ -1819,7 +2414,7 @@ void DoEdit() {
       if (g_cfg.demoMode)
         g_demo->UpdateTask(task);
       else
-        g_client.UpdateTask(g_cfg, task);
+        g_client.UpdateTask(ConfigForItem(task.calendarId), task);
       LoadTasks();
       SetStatus(L"Tarea actualizada.");
     } catch (const std::exception& ex) {
@@ -1837,7 +2432,7 @@ void DoEdit() {
     if (g_cfg.demoMode) {
       g_demo->Update(ev);
     } else {
-      g_client.UpdateEvent(g_cfg, ev);
+      g_client.UpdateEvent(ConfigForItem(ev.calendarId), ev);
     }
     ExpandLoadedRangeToEvent(ev);
     LoadEvents();
@@ -1862,7 +2457,7 @@ void DoDelete() {
       if (g_cfg.demoMode)
         g_demo->DeleteTask(g_tasks[idx].uid);
       else
-        g_client.RemoveTask(g_cfg, g_tasks[idx]);
+        g_client.RemoveTask(ConfigForItem(g_tasks[idx].calendarId), g_tasks[idx]);
       LoadTasks();
       SetStatus(L"Tarea eliminada.");
     } catch (const std::exception& ex) {
@@ -1878,7 +2473,7 @@ void DoDelete() {
     if (g_cfg.demoMode) {
       g_demo->Delete(g_events[idx].uid);
     } else {
-      g_client.RemoveEvent(g_cfg, g_events[idx]);
+      g_client.RemoveEvent(ConfigForItem(g_events[idx].calendarId), g_events[idx]);
     }
     LoadEvents();
     SetStatus(L"Evento eliminado.");
@@ -1887,8 +2482,8 @@ void DoDelete() {
   }
 }
 
-void SetTaskCompleted(const std::wstring& uid, bool completed) {
-  const int idx = FindTaskIndexByUid(uid);
+void SetTaskCompleted(const std::wstring& uid, const std::wstring& calendarId, bool completed) {
+  const int idx = FindTaskIndexByUid(uid, calendarId);
   if (idx < 0) return;
   CalendarTask task = g_tasks[idx];
   if (task.IsCompleted() == completed) return;
@@ -1903,7 +2498,7 @@ void SetTaskCompleted(const std::wstring& uid, bool completed) {
     if (g_cfg.demoMode)
       g_demo->UpdateTask(task);
     else
-      g_client.UpdateTask(g_cfg, task);
+      g_client.UpdateTask(ConfigForItem(task.calendarId), task);
     LoadTasks();
     SetStatus(completed ? L"Tarea completada." : L"Tarea marcada como pendiente.");
   } catch (const std::exception& ex) {
@@ -1919,7 +2514,7 @@ void DoCompleteTask() {
     MessageBoxW(g_main, L"Seleccione una tarea.", L"Completar", MB_ICONINFORMATION);
     return;
   }
-  SetTaskCompleted(g_tasks[idx].uid, !g_tasks[idx].IsCompleted());
+  SetTaskCompleted(g_tasks[idx].uid, g_tasks[idx].calendarId, !g_tasks[idx].IsCompleted());
 }
 
 void Layout(HWND hwnd) {
@@ -2255,9 +2850,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     case WM_TASK_CHECK: {
       const std::wstring uid = g_pendingCheckUid;
+      const std::wstring calendarId = g_pendingCheckCalendarId;
       const bool completed = g_pendingCheckCompleted;
       g_pendingCheckUid.clear();
-      SetTaskCompleted(uid, completed);
+      g_pendingCheckCalendarId.clear();
+      SetTaskCompleted(uid, calendarId, completed);
       g_taskCheckBusy = false;
       return 0;
     }
@@ -2404,7 +3001,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
               if (oldIsCheck && newIsCheck && oldCheck != newCheck) {
                 const int idx = (int)lv->lParam;
                 if (idx >= 0 && idx < (int)g_tasks.size()) {
-                  QueueTaskCheck(g_tasks[idx].uid, newCheck == kCheckStateChecked);
+                  QueueTaskCheck(g_tasks[idx].uid, g_tasks[idx].calendarId,
+                                 newCheck == kCheckStateChecked);
                 }
               }
             }
@@ -2547,8 +3145,15 @@ int APIENTRY wWinMain(HINSTANCE hInstance, HINSTANCE, LPWSTR, int nCmdShow) {
 
   // Reuse saved session when possible; otherwise open the connection dialog.
   const bool canAutoDemo = g_cfg.demoMode;
-  const bool canAutoLive = !g_cfg.demoMode && !g_cfg.calendarUrl.empty() &&
-                           !g_cfg.username.empty() && !g_cfg.password.empty();
+  bool canAutoLive = !g_cfg.demoMode && !g_calendars.empty();
+  if (canAutoLive) {
+    for (const auto& cal : g_calendars) {
+      if (cal.calendarUrl.empty() || cal.username.empty() || cal.password.empty()) {
+        canAutoLive = false;
+        break;
+      }
+    }
+  }
   if (canAutoDemo || canAutoLive) {
     g_connected = true;
     if (canAutoDemo) g_demo = std::make_unique<DemoStore>();

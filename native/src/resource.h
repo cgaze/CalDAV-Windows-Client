@@ -5,6 +5,8 @@
 #define IDD_ALARM                   103
 #define IDD_OPTIONS                 104
 #define IDD_TASK                    105
+#define IDD_CALENDARS               106
+#define IDD_PICKCALS                107
 
 #define IDC_URL                     1001
 #define IDC_USER                    1002
@@ -13,6 +15,7 @@
 #define IDC_CONNECT_OK              1005
 #define IDC_CONNECT_CANCEL          1006
 #define IDC_REMEMBER_PASS           1007
+#define IDC_CONNECT_NAME            1008
 
 #define IDC_OPT_CLOSE_TO_TRAY       1301
 #define IDC_OPT_OK                  1302
@@ -35,6 +38,7 @@
 #define IDC_EV_ALARM_DEL            1112
 #define IDC_EV_START_TIME           1113
 #define IDC_EV_END_TIME             1114
+#define IDC_EV_CALENDAR             1115
 
 #define IDC_AL_AMOUNT               1201
 #define IDC_AL_UNIT                 1202
@@ -52,6 +56,20 @@
 #define IDC_TASK_COMPLETED          1408
 #define IDC_TASK_OK                 1409
 #define IDC_TASK_CANCEL             1410
+#define IDC_TASK_CALENDAR           1411
+
+#define IDC_CAL_LIST                1501
+#define IDC_CAL_ADD                 1502
+#define IDC_CAL_EDIT                1503
+#define IDC_CAL_REMOVE              1504
+#define IDC_CAL_DEFAULT             1505
+#define IDC_CAL_TOGGLE              1506
+#define IDC_CAL_DEMO                1507
+#define IDC_CAL_CLOSE               1508
+
+#define IDC_PICK_LIST               1510
+#define IDC_PICK_OK                 1511
+#define IDC_PICK_CANCEL             1512
 
 #define IDC_LIST                    2001
 #define IDC_BTN_CONNECT             2002

@@ -8,25 +8,54 @@ IDI_APP ICON "app.ico"
 
 1 24 "app.manifest"
 
-IDD_CONNECT DIALOG 0, 0, 320, 168
+IDD_CONNECT DIALOG 0, 0, 320, 188
 STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "Conexión CalDAV"
+CAPTION "Calendario CalDAV"
 FONT 9, "Segoe UI"
 BEGIN
-    LTEXT           "URL del servidor:", -1, 12, 12, 90, 10
-    EDITTEXT        IDC_URL, 110, 10, 196, 14, ES_AUTOHSCROLL
-    LTEXT           "Usuario:", -1, 12, 32, 90, 10
-    EDITTEXT        IDC_USER, 110, 30, 196, 14, ES_AUTOHSCROLL
-    LTEXT           "Contraseña:", -1, 12, 52, 90, 10
-    EDITTEXT        IDC_PASS, 110, 50, 196, 14, ES_PASSWORD | ES_AUTOHSCROLL
-    CONTROL         "Recordar contraseña (seguro)", IDC_REMEMBER_PASS, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 110, 70, 196, 12
-    CONTROL         "Modo demo (sin servidor)", IDC_DEMO, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 110, 88, 160, 12
-    LTEXT           "Ejemplo: https://caldav.ejemplo.com/calendars/usuario/", -1, 12, 110, 290, 10
-    DEFPUSHBUTTON   "Conectar", IDC_CONNECT_OK, 170, 138, 60, 16
-    PUSHBUTTON      "Cancelar", IDC_CONNECT_CANCEL, 238, 138, 60, 16
+    LTEXT           "Nombre:", -1, 12, 12, 90, 10
+    EDITTEXT        IDC_CONNECT_NAME, 110, 10, 196, 14, ES_AUTOHSCROLL
+    LTEXT           "URL del servidor:", -1, 12, 32, 90, 10
+    EDITTEXT        IDC_URL, 110, 30, 196, 14, ES_AUTOHSCROLL
+    LTEXT           "Usuario:", -1, 12, 52, 90, 10
+    EDITTEXT        IDC_USER, 110, 50, 196, 14, ES_AUTOHSCROLL
+    LTEXT           "Contraseña:", -1, 12, 72, 90, 10
+    EDITTEXT        IDC_PASS, 110, 70, 196, 14, ES_PASSWORD | ES_AUTOHSCROLL
+    CONTROL         "Recordar contraseña (seguro)", IDC_REMEMBER_PASS, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 110, 90, 196, 12
+    CONTROL         "Modo demo (sin servidor)", IDC_DEMO, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 110, 108, 160, 12
+    LTEXT           "Si la URL es del servidor, se detectarán todos sus calendarios.", -1, 12, 130, 296, 20
+    DEFPUSHBUTTON   "Conectar", IDC_CONNECT_OK, 170, 158, 60, 16
+    PUSHBUTTON      "Cancelar", IDC_CONNECT_CANCEL, 238, 158, 60, 16
 END
 
-IDD_EVENT DIALOG 0, 0, 360, 320
+IDD_CALENDARS DIALOG 0, 0, 420, 230
+STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Calendarios"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT           "Calendarios configurados. Se mostrarán los eventos de todos los visibles.", -1, 12, 8, 396, 16
+    CONTROL         "", IDC_CAL_LIST, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 12, 28, 310, 150
+    PUSHBUTTON      "Añadir…", IDC_CAL_ADD, 332, 28, 76, 16
+    PUSHBUTTON      "Editar…", IDC_CAL_EDIT, 332, 48, 76, 16
+    PUSHBUTTON      "Quitar", IDC_CAL_REMOVE, 332, 68, 76, 16
+    PUSHBUTTON      "Predeterminado", IDC_CAL_DEFAULT, 332, 88, 76, 16
+    PUSHBUTTON      "Mostrar/ocultar", IDC_CAL_TOGGLE, 332, 108, 76, 16
+    CONTROL         "Modo demo (sin servidor)", IDC_CAL_DEMO, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 12, 186, 180, 12
+    DEFPUSHBUTTON   "Cerrar", IDC_CAL_CLOSE, 332, 200, 76, 16
+END
+
+IDD_PICKCALS DIALOG 0, 0, 340, 210
+STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Elegir calendarios"
+FONT 9, "Segoe UI"
+BEGIN
+    LTEXT           "Se encontraron varios calendarios. Marque los que desea ver:", -1, 12, 8, 316, 16
+    CONTROL         "", IDC_PICK_LIST, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 12, 28, 316, 140
+    DEFPUSHBUTTON   "Añadir", IDC_PICK_OK, 192, 180, 64, 16
+    PUSHBUTTON      "Cancelar", IDC_PICK_CANCEL, 264, 180, 64, 16
+END
+
+IDD_EVENT DIALOG 0, 0, 360, 348
 STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Evento"
 FONT 9, "Segoe UI"
@@ -50,8 +79,10 @@ BEGIN
     PUSHBUTTON      "Editar", IDC_EV_ALARM_EDIT, 270, 198, 76, 16
     PUSHBUTTON      "Eliminar", IDC_EV_ALARM_DEL, 270, 218, 76, 16
     LTEXT           "Elija fecha y hora con los selectores (o marque Todo el día).", -1, 12, 256, 330, 10
-    DEFPUSHBUTTON   "Guardar", IDC_EV_OK, 210, 290, 60, 16
-    PUSHBUTTON      "Cancelar", IDC_EV_CANCEL, 278, 290, 60, 16
+    LTEXT           "Calendario:", -1, 12, 278, 70, 10
+    COMBOBOX        IDC_EV_CALENDAR, 90, 276, 256, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    DEFPUSHBUTTON   "Guardar", IDC_EV_OK, 210, 318, 60, 16
+    PUSHBUTTON      "Cancelar", IDC_EV_CANCEL, 278, 318, 60, 16
 END
 
 IDD_ALARM DIALOG 0, 0, 280, 120
@@ -88,7 +119,7 @@ BEGIN
     PUSHBUTTON      "Cancelar", IDC_OPT_CANCEL, 238, 180, 60, 16
 END
 
-IDD_TASK DIALOG 0, 0, 360, 220
+IDD_TASK DIALOG 0, 0, 360, 248
 STYLE DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Tarea"
 FONT 9, "Segoe UI"
@@ -105,6 +136,8 @@ BEGIN
     LTEXT           "Prioridad:", -1, 12, 122, 70, 10
     COMBOBOX        IDC_TASK_PRIORITY, 90, 120, 120, 100, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     CONTROL         "Completada", IDC_TASK_COMPLETED, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 90, 146, 100, 12
-    DEFPUSHBUTTON   "Guardar", IDC_TASK_OK, 210, 190, 60, 16
-    PUSHBUTTON      "Cancelar", IDC_TASK_CANCEL, 278, 190, 60, 16
+    LTEXT           "Calendario:", -1, 12, 170, 70, 10
+    COMBOBOX        IDC_TASK_CALENDAR, 90, 168, 256, 80, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    DEFPUSHBUTTON   "Guardar", IDC_TASK_OK, 210, 218, 60, 16
+    PUSHBUTTON      "Cancelar", IDC_TASK_CANCEL, 278, 218, 60, 16
 END

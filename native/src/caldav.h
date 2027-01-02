@@ -7,6 +7,7 @@
 class CalDavClient {
  public:
   ConnectResult Connect(const ConnectionConfig& cfg);
+  DiscoverResult DiscoverCalendars(const ConnectionConfig& cfg);
   std::vector<CalendarEvent> ListEvents(const ConnectionConfig& cfg,
                                         const std::wstring& startIso,
                                         const std::wstring& endIso);

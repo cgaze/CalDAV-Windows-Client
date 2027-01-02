@@ -4,7 +4,7 @@
 
 - La **contraseña no se guarda** en `settings.ini`.
 - Con «Recordar contraseña», se almacena en el **Administrador de credenciales de Windows** (cifrado por el sistema).
-- La URL, el usuario y la URL del calendario sí se guardan en `%APPDATA%\ClienteCalDAV\settings.ini`.
+- La URL, el usuario, el nombre y la URL de cada calendario sí se guardan en `%APPDATA%\ClienteCalDAV\settings.ini`. Cada cuenta (URL de servidor + usuario) tiene su propia entrada en el Administrador de credenciales.
 
 ## Transporte
 

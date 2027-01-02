@@ -21,6 +21,8 @@ struct CalendarEvent {
   std::wstring href;
   std::wstring etag;
   std::vector<EventAlarm> alarms;
+  std::wstring calendarId;
+  std::wstring calendarName;
 };
 
 /** CalDAV VTODO task. */
@@ -35,10 +37,35 @@ struct CalendarTask {
   int priority = 0;          // 0=undefined, 1=highest … 9=lowest
   std::wstring href;
   std::wstring etag;
+  std::wstring calendarId;
+  std::wstring calendarName;
 
   bool IsCompleted() const {
     return status == L"COMPLETED" || percentComplete >= 100;
   }
+};
+
+struct CalendarAccount {
+  std::wstring id;
+  std::wstring displayName;
+  std::wstring serverUrl;
+  std::wstring username;
+  std::wstring password;
+  std::wstring calendarUrl;
+  bool enabled = true;
+  bool rememberPassword = true;
+};
+
+struct DiscoveredCalendar {
+  std::wstring url;
+  std::wstring displayName;
+};
+
+struct DiscoverResult {
+  bool ok = false;
+  std::wstring error;
+  std::wstring warning;
+  std::vector<DiscoveredCalendar> calendars;
 };
 
 struct ConnectionConfig {

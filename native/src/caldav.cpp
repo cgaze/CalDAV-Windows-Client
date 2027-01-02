@@ -695,8 +695,14 @@ std::vector<CalendarTask> ListTodosViaPropfindGet(const ConnectionConfig& cfg) {
 
 }  // namespace
 
-ConnectResult CalDavClient::Connect(const ConnectionConfig& cfg) {
-  ConnectResult r;
+static bool IsInboxOrOutboxUrl(const std::wstring& url) {
+  std::wstring low = url;
+  for (auto& ch : low) ch = towlower(ch);
+  return low.find(L"inbox") != std::wstring::npos || low.find(L"outbox") != std::wstring::npos;
+}
+
+DiscoverResult CalDavClient::DiscoverCalendars(const ConnectionConfig& cfg) {
+  DiscoverResult r;
   lastError_.clear();
   std::wstring base = cfg.serverUrl;
   while (!base.empty() && (base.back() == L'/' || iswspace(base.back()))) base.pop_back();
@@ -708,7 +714,6 @@ ConnectResult CalDavClient::Connect(const ConnectionConfig& cfg) {
 
   std::wstring startUrl = EnsureSlash(base);
 
-  // 1) PROPFIND the given URL
   auto probe = AuthHttpRequest(cfg, startUrl, L"PROPFIND", kPropfindCalendar,
                                L"application/xml; charset=utf-8", L"0");
   if (probe.status == 0) {
@@ -724,12 +729,13 @@ ConnectResult CalDavClient::Connect(const ConnectionConfig& cfg) {
     return r;
   }
 
-  // If the URL itself is a calendar collection, use it.
   if (HttpOk(probe.status) && LooksLikeCalendar(probe.body)) {
+    DiscoveredCalendar one;
+    one.url = startUrl;
+    one.displayName = ExtractTag(probe.body, "displayname");
+    if (one.displayName.empty()) one.displayName = L"Calendario";
     r.ok = true;
-    r.calendarUrl = startUrl;
-    r.calendarDisplayName = ExtractTag(probe.body, "displayname");
-    if (r.calendarDisplayName.empty()) r.calendarDisplayName = L"Calendario";
+    r.calendars.push_back(std::move(one));
     return r;
   }
 
@@ -809,36 +815,30 @@ ConnectResult CalDavClient::Connect(const ConnectionConfig& cfg) {
     if (!dup) unique.push_back(std::move(c));
   }
 
-  if (!unique.empty()) {
-    // Prefer non-inbox / non-outbox / display name "Personal" / first
-    CalendarCandidate* pick = &unique[0];
-    for (auto& c : unique) {
-      std::wstring low = c.url;
-      for (auto& ch : low) ch = towlower(ch);
-      if (low.find(L"inbox") != std::wstring::npos || low.find(L"outbox") != std::wstring::npos)
-        continue;
-      pick = &c;
-      if (c.displayName.find(L"Personal") != std::wstring::npos ||
-          c.displayName.find(L"personal") != std::wstring::npos ||
-          c.displayName.find(L"Default") != std::wstring::npos ||
-          c.displayName.find(L"Casa") != std::wstring::npos)
-        break;
-    }
+  for (auto& c : unique) {
+    if (IsInboxOrOutboxUrl(c.url)) continue;
+    DiscoveredCalendar d;
+    d.url = c.url;
+    d.displayName = c.displayName;
+    r.calendars.push_back(std::move(d));
+  }
+
+  if (!r.calendars.empty()) {
     r.ok = true;
-    r.calendarUrl = pick->url;
-    r.calendarDisplayName = pick->displayName;
     return r;
   }
 
-  // Last resort: accept the user URL if PROPFIND worked (some servers omit calendar marker)
   if (HttpOk(probe.status)) {
+    DiscoveredCalendar one;
+    one.url = startUrl;
+    one.displayName = ExtractTag(probe.body, "displayname");
+    if (one.displayName.empty()) one.displayName = L"Calendario (URL indicada)";
     r.ok = true;
-    r.calendarUrl = startUrl;
-    r.calendarDisplayName = ExtractTag(probe.body, "displayname");
-    if (r.calendarDisplayName.empty()) r.calendarDisplayName = L"Calendario (URL indicada)";
-    lastError_ =
+    r.calendars.push_back(std::move(one));
+    r.warning =
         L"Aviso: no se detectó un calendario CalDAV explícito; se usará la URL indicada. "
         L"Si no ve eventos, use la URL completa de la colección (…/calendars/usuario/nombre/).";
+    lastError_ = r.warning;
     return r;
   }
 
@@ -846,6 +846,28 @@ ConnectResult CalDavClient::Connect(const ConnectionConfig& cfg) {
             std::to_wstring(probe.status) +
             L"). Pruebe la URL completa de la colección del calendario.";
   lastError_ = r.error;
+  return r;
+}
+
+ConnectResult CalDavClient::Connect(const ConnectionConfig& cfg) {
+  ConnectResult r;
+  auto discovered = DiscoverCalendars(cfg);
+  if (!discovered.ok) {
+    r.error = discovered.error;
+    return r;
+  }
+  const DiscoveredCalendar* pick = &discovered.calendars[0];
+  for (const auto& c : discovered.calendars) {
+    pick = &c;
+    if (c.displayName.find(L"Personal") != std::wstring::npos ||
+        c.displayName.find(L"personal") != std::wstring::npos ||
+        c.displayName.find(L"Default") != std::wstring::npos ||
+        c.displayName.find(L"Casa") != std::wstring::npos)
+      break;
+  }
+  r.ok = true;
+  r.calendarUrl = pick->url;
+  r.calendarDisplayName = pick->displayName;
   return r;
 }
 
