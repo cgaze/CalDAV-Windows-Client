@@ -4,6 +4,22 @@ Cliente de calendario **CalDAV nativo para Windows**, escrito en **C++ con API W
 
 Interfaz en español. Incluye **modo demo** (sin servidor) para probar la UI offline.
 
+## Capturas
+
+Vista de eventos. Si hay varios calendarios, el color de cada fila indica a cuál pertenece.
+
+![Vista de eventos](screenshots/eventos.png)
+
+Vista de tareas, con el mismo código de color.
+
+![Vista de tareas](screenshots/tareas.png)
+
+Gestor de calendarios y diálogo de un evento nuevo.
+
+![Gestor de calendarios](screenshots/calendarios.png)
+
+![Nuevo evento](screenshots/nuevo-evento.png)
+
 ## Características
 
 - Varios calendarios CalDAV (mismo servidor o distintos): añadir, editar, ocultar y elegir el predeterminado
