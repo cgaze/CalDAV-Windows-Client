@@ -48,6 +48,7 @@ HWND g_list = nullptr;
 HWND g_monthcal = nullptr;
 HWND g_status = nullptr;
 HWND g_listHeader = nullptr;
+HWND g_calLegend = nullptr;
 HWND g_searchEdit = nullptr;
 HWND g_emptyHint = nullptr;
 HWND g_tooltips = nullptr;
@@ -138,8 +139,34 @@ int EnabledCalendarCount() {
   return n;
 }
 
-bool ShowCalendarColumn() {
+bool ShowCalendarColors() {
   return EnabledCalendarCount() > 1 || (g_cfg.demoMode && g_calendars.size() > 1);
+}
+
+int CalendarColorIndex(const std::wstring& calendarId) {
+  int idx = 0;
+  for (const auto& cal : g_calendars) {
+    if (!cal.enabled) continue;
+    if (cal.id == calendarId) return idx;
+    ++idx;
+  }
+  return 0;
+}
+
+COLORREF CalendarAccentColor(int index) {
+  static const COLORREF kColors[] = {
+      RGB(47, 111, 196), RGB(46, 139, 87),  RGB(196, 112, 32), RGB(122, 78, 184),
+      RGB(196, 64, 96),  RGB(32, 140, 140), RGB(168, 132, 28), RGB(96, 96, 96),
+  };
+  return kColors[index % (int)(sizeof(kColors) / sizeof(kColors[0]))];
+}
+
+COLORREF CalendarRowColor(int index) {
+  static const COLORREF kColors[] = {
+      RGB(226, 238, 252), RGB(226, 244, 230), RGB(255, 238, 220), RGB(238, 230, 250),
+      RGB(252, 228, 234), RGB(224, 244, 244), RGB(252, 246, 214), RGB(236, 236, 236),
+  };
+  return kColors[index % (int)(sizeof(kColors) / sizeof(kColors[0]))];
 }
 
 ConnectionConfig ConfigForAccount(const CalendarAccount& account) {
@@ -305,7 +332,7 @@ void LoadSettings() {
   if (g_cfg.autoRefreshMinutes < 0) g_cfg.autoRefreshMinutes = 0;
   if (g_cfg.autoRefreshMinutes > 120) g_cfg.autoRefreshMinutes = 120;
   g_taskSortCol = (int)GetPrivateProfileIntW(L"ui", L"task_sort_col", 1, path.c_str());
-  if (g_taskSortCol < 0 || g_taskSortCol > 4) g_taskSortCol = 1;
+  if (g_taskSortCol < 0 || g_taskSortCol > 3) g_taskSortCol = 1;
   GetPrivateProfileStringW(L"ui", L"task_sort_asc", L"1", buf, 1024, path.c_str());
   g_taskSortAsc = (buf[0] == L'1');
 
@@ -504,7 +531,7 @@ void QueueTaskCheck(const std::wstring& uid, const std::wstring& calendarId, boo
 
 void UpdateListExStyles() {
   if (!g_list) return;
-  DWORD ex = LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP;
+  DWORD ex = LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP | LVS_EX_INFOTIP;
   if (g_showTasks) ex |= LVS_EX_CHECKBOXES;
   ListView_SetExtendedListViewStyle(g_list, ex);
 }
@@ -560,15 +587,6 @@ bool CompareTasksForSort(int ia, int ib) {
         cmp = 1;
       break;
     }
-    case 4: {  // calendar
-      std::wstring ta = ToLowerCopy(a.calendarName);
-      std::wstring tb = ToLowerCopy(b.calendarName);
-      if (ta < tb)
-        cmp = -1;
-      else if (ta > tb)
-        cmp = 1;
-      break;
-    }
     default:
       break;
   }
@@ -595,8 +613,7 @@ void UpdateTaskSortHeaderArrows() {
 }
 
 void OnTaskColumnClick(int col) {
-  const int maxCol = ShowCalendarColumn() ? 4 : 3;
-  if (col < 0 || col > maxCol) return;
+  if (col < 0 || col > 3) return;
   if (g_taskSortCol == col) {
     g_taskSortAsc = !g_taskSortAsc;
   } else {
@@ -749,6 +766,38 @@ void UpdateListHeader(int visibleCount = -1) {
       SetWindowTextW(sub, subText.c_str());
     }
   }
+  if (g_calLegend) InvalidateRect(g_calLegend, nullptr, TRUE);
+}
+
+void DrawCalendarLegend(const DRAWITEMSTRUCT* dis) {
+  if (!dis) return;
+  HDC hdc = dis->hDC;
+  RECT rc = dis->rcItem;
+  FillRect(hdc, &rc, GetSysColorBrush(COLOR_BTNFACE));
+  if (!ShowCalendarColors()) return;
+  HFONT old = nullptr;
+  if (g_contentFont) old = (HFONT)SelectObject(hdc, g_contentFont);
+  SetBkMode(hdc, TRANSPARENT);
+  SetTextColor(hdc, GetSysColor(COLOR_WINDOWTEXT));
+  int x = rc.left;
+  const int chip = 12;
+  const int y = rc.top + ((rc.bottom - rc.top) - chip) / 2;
+  for (const auto& cal : g_calendars) {
+    if (!cal.enabled) continue;
+    const int colorIdx = CalendarColorIndex(cal.id);
+    HBRUSH brush = CreateSolidBrush(CalendarAccentColor(colorIdx));
+    RECT chipRc{x, y, x + chip, y + chip};
+    FillRect(hdc, &chipRc, brush);
+    DeleteObject(brush);
+    x += chip + 4;
+    SIZE sz{};
+    GetTextExtentPoint32W(hdc, cal.displayName.c_str(), (int)cal.displayName.size(), &sz);
+    RECT textRc{x, rc.top, x + sz.cx + 2, rc.bottom};
+    DrawTextW(hdc, cal.displayName.c_str(), -1, &textRc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+    x += sz.cx + 14;
+    if (x > rc.right - 20) break;
+  }
+  if (old) SelectObject(hdc, old);
 }
 
 void UpdateActionButtons() {
@@ -925,11 +974,6 @@ void SetupListColumns() {
     col.pszText = (LPWSTR)L"Prioridad";
     col.cx = 90;
     ListView_InsertColumn(g_list, 3, &col);
-    if (ShowCalendarColumn()) {
-      col.pszText = (LPWSTR)L"Calendario";
-      col.cx = 110;
-      ListView_InsertColumn(g_list, 4, &col);
-    }
   } else {
     col.pszText = (LPWSTR)L"Título";
     col.cx = 220;
@@ -946,11 +990,6 @@ void SetupListColumns() {
     col.pszText = (LPWSTR)L"Avisos";
     col.cx = 100;
     ListView_InsertColumn(g_list, 4, &col);
-    if (ShowCalendarColumn()) {
-      col.pszText = (LPWSTR)L"Calendario";
-      col.cx = 110;
-      ListView_InsertColumn(g_list, 5, &col);
-    }
   }
 }
 
@@ -1066,8 +1105,6 @@ void RefreshList() {
       ListView_SetItemText(g_list, row, 1, const_cast<LPWSTR>(due.c_str()));
       ListView_SetItemText(g_list, row, 2, const_cast<LPWSTR>(st.c_str()));
       ListView_SetItemText(g_list, row, 3, const_cast<LPWSTR>(pr.c_str()));
-      if (ShowCalendarColumn())
-        ListView_SetItemText(g_list, row, 4, const_cast<LPWSTR>(t.calendarName.c_str()));
       ListView_SetCheckState(g_list, row, t.IsCompleted());
       ++row;
       ++visible;
@@ -1118,8 +1155,6 @@ void RefreshList() {
     std::wstring avisos =
         ev.alarms.empty() ? L"—" : (std::to_wstring(ev.alarms.size()) + L" aviso(s)");
     ListView_SetItemText(g_list, row, 4, const_cast<LPWSTR>(avisos.c_str()));
-    if (ShowCalendarColumn())
-      ListView_SetItemText(g_list, row, 5, const_cast<LPWSTR>(ev.calendarName.c_str()));
     ++row;
     ++visible;
   }
@@ -1409,6 +1444,7 @@ void SwitchView(bool tasks) {
   UpdateModeButtons();
   RefreshList();
   g_ignoreCheckNotify = prevIgnoreCheck;
+  if (g_main) Layout(g_main);
   if (!g_showTasks) EnsureVisibleMonthsLoaded();
 }
 
@@ -1500,24 +1536,22 @@ void ResizeListColumns() {
   const int total = rc.right - rc.left;
   if (total < 80) return;
   if (g_showTasks) {
-    const int due = 140, st = 120, pri = 90, cal = ShowCalendarColumn() ? 110 : 0;
-    int title = total - due - st - pri - cal - 4;
+    const int due = 140, st = 120, pri = 90;
+    int title = total - due - st - pri - 4;
     if (title < 120) title = 120;
     ListView_SetColumnWidth(g_list, 0, title);
     ListView_SetColumnWidth(g_list, 1, due);
     ListView_SetColumnWidth(g_list, 2, st);
     ListView_SetColumnWidth(g_list, 3, pri);
-    if (cal) ListView_SetColumnWidth(g_list, 4, cal);
   } else {
-    const int start = 130, end = 130, place = 120, avisos = 90, cal = ShowCalendarColumn() ? 110 : 0;
-    int title = total - start - end - place - avisos - cal - 4;
+    const int start = 130, end = 130, place = 120, avisos = 90;
+    int title = total - start - end - place - avisos - 4;
     if (title < 100) title = 100;
     ListView_SetColumnWidth(g_list, 0, title);
     ListView_SetColumnWidth(g_list, 1, start);
     ListView_SetColumnWidth(g_list, 2, end);
     ListView_SetColumnWidth(g_list, 3, place);
     ListView_SetColumnWidth(g_list, 4, avisos);
-    if (cal) ListView_SetColumnWidth(g_list, 5, cal);
   }
 }
 
@@ -2152,6 +2186,7 @@ void DoConnect() {
   if (DialogBoxParamW(g_inst, MAKEINTRESOURCEW(IDD_CALENDARS), g_main, CalendarsDlgProc, 0) == IDOK) {
     ResetLoadedEventRange();
     SetupListColumns();
+    Layout(g_main);
     LoadEvents();
     ArmAutoRefreshTimer();
   }
@@ -2577,7 +2612,8 @@ void Layout(HWND hwnd) {
 
   const int yContent = y2 + btnH + pad;
   const int contentH = rc.bottom - yContent - statusH - pad;
-  const int metaH = headerH + gap + searchH;
+  const int legendH = ShowCalendarColors() ? 20 : 0;
+  const int metaH = headerH + gap + searchH + (legendH ? gap + legendH : 0);
   // Calendar grid and event list share the same top edge.
   const int paneTop = yContent + metaH + 4;
   const int paneH = contentH - metaH - 4;
@@ -2610,6 +2646,14 @@ void Layout(HWND hwnd) {
       ShowWindow(g_searchEdit, SW_SHOW);
       MoveWindow(g_searchEdit, pad + labelW + 4, searchY, rc.right - 2 * pad - labelW - 4, searchH,
                  TRUE);
+    }
+    if (g_calLegend) {
+      if (legendH) {
+        ShowWindow(g_calLegend, SW_SHOW);
+        MoveWindow(g_calLegend, pad, searchY + searchH + 2, rc.right - 2 * pad, legendH, TRUE);
+      } else {
+        ShowWindow(g_calLegend, SW_HIDE);
+      }
     }
     if (g_list) MoveWindow(g_list, pad, paneTop, rc.right - 2 * pad, paneH > 40 ? paneH : 40, TRUE);
     placeEmptyOverList(pad, paneTop, rc.right - 2 * pad, paneH);
@@ -2650,6 +2694,14 @@ void Layout(HWND hwnd) {
       ShowWindow(g_searchEdit, SW_SHOW);
       MoveWindow(g_searchEdit, listLeft + labelW + 4, subY,
                  (listW > labelW + 4 ? listW - labelW - 4 : 40), searchH, TRUE);
+    }
+    if (g_calLegend) {
+      if (legendH) {
+        ShowWindow(g_calLegend, SW_SHOW);
+        MoveWindow(g_calLegend, listLeft, subY + searchH + 2, listW > 40 ? listW : 40, legendH, TRUE);
+      } else {
+        ShowWindow(g_calLegend, SW_HIDE);
+      }
     }
 
     // Calendar and list top-aligned.
@@ -2751,6 +2803,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
           L"STATIC", L"Próximos eventos",
           WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, 0, 0, 0, 0, hwnd,
           (HMENU)(INT_PTR)IDC_LIST_HEADER, g_inst, nullptr);
+      g_calLegend = CreateWindowW(L"STATIC", L"", WS_CHILD | SS_OWNERDRAW | SS_NOPREFIX, 0, 0, 0, 0,
+                                  hwnd, (HMENU)(INT_PTR)IDC_CAL_LEGEND, g_inst, nullptr);
       CreateWindowW(L"STATIC", L"Buscar:", WS_CHILD | WS_VISIBLE | SS_LEFT | SS_NOPREFIX, 0, 0, 0, 0,
                     hwnd, (HMENU)(INT_PTR)IDC_SEARCH_LABEL, g_inst, nullptr);
       g_searchEdit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
@@ -2833,6 +2887,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
       setContentFont(g_emptyHint, g_contentFont);
       setContentFont(GetDlgItem(hwnd, IDC_CAL_SUBTITLE), g_contentFont);
       setContentFont(g_listHeader, g_contentFontBold);
+      setContentFont(g_calLegend, g_contentFont);
       setContentFont(GetDlgItem(hwnd, IDC_CAL_HEADER), g_contentFontBold);
       if (g_monthcal && g_contentFont) {
         SetWindowTheme(g_monthcal, L"", L"");
@@ -2985,6 +3040,25 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
           if (g_showTasks) OnTaskColumnClick(lv->iSubItem);
           return 0;
         }
+        if (nm->code == LVN_GETINFOTIP) {
+          auto* tip = reinterpret_cast<LPNMLVGETINFOTIPW>(lParam);
+          LVITEMW item{};
+          item.mask = LVIF_PARAM;
+          item.iItem = tip->iItem;
+          if (ListView_GetItem(g_list, &item)) {
+            const int idx = (int)item.lParam;
+            std::wstring name;
+            if (g_showTasks && idx >= 0 && idx < (int)g_tasks.size())
+              name = g_tasks[idx].calendarName;
+            else if (!g_showTasks && idx >= 0 && idx < (int)g_events.size())
+              name = g_events[idx].calendarName;
+            if (!name.empty()) {
+              std::wstring text = L"Calendario: " + name;
+              lstrcpynW(tip->pszText, text.c_str(), tip->cchTextMax);
+            }
+          }
+          return 0;
+        }
         if (nm->code == LVN_ITEMCHANGED) {
           auto* lv = reinterpret_cast<LPNMLISTVIEW>(lParam);
           if (lv->uChanged & LVIF_STATE) {
@@ -3015,6 +3089,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
           if (cd->nmcd.dwDrawStage == CDDS_ITEMPREPAINT) {
             const int idx = (int)cd->nmcd.lItemlParam;
             if (g_showTasks && idx >= 0 && idx < (int)g_tasks.size()) {
+              if (ShowCalendarColors())
+                cd->clrTextBk = CalendarRowColor(CalendarColorIndex(g_tasks[idx].calendarId));
               if (g_tasks[idx].IsCompleted()) {
                 cd->clrText = RGB(120, 120, 120);
               } else if (IsTaskOverdue(g_tasks[idx])) {
@@ -3023,6 +3099,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 cd->clrText = RGB(140, 70, 0);
               }
             } else if (!g_showTasks && idx >= 0 && idx < (int)g_events.size()) {
+              if (ShowCalendarColors())
+                cd->clrTextBk = CalendarRowColor(CalendarColorIndex(g_events[idx].calendarId));
               if (IsEventBeforeToday(g_events[idx])) cd->clrText = RGB(120, 120, 120);
             }
             return CDRF_DODEFAULT;
@@ -3067,6 +3145,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
           break;
       }
       return 0;
+    }
+    case WM_DRAWITEM: {
+      auto* dis = reinterpret_cast<DRAWITEMSTRUCT*>(lParam);
+      if (dis && dis->CtlID == IDC_CAL_LEGEND) {
+        DrawCalendarLegend(dis);
+        return TRUE;
+      }
+      break;
     }
     case WM_CLOSE:
       if (!g_exitRequested && g_cfg.closeToTray) {
